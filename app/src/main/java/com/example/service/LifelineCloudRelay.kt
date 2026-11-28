@@ -61,12 +61,16 @@ class LifelineCloudRelay(
     private var lastRxAtMs = 0L
     @Volatile
     private var lastPingSentAtMs = 0L
+    @Volatile
+    private var connectStartedAtMs = 0L
     private var loopJob: Job? = null
     private var pingJob: Job? = null
     private var brokerIndex = 0
 
     private val rxLock = Any()
     private val rxBuffer = ByteArrayOutputStream()
+
+    fun isStarted(): Boolean = isRunning
 
     fun start() {
         if (isRunning) return
@@ -80,13 +84,22 @@ class LifelineCloudRelay(
                     delay(1500)
                     continue
                 }
-                if (activeWebSocket == null) {
+                val ws = activeWebSocket
+                if (ws == null) {
                     connectOnce()
                     delay(backoffMs)
                     backoffMs = (backoffMs * 2).coerceAtMost(3500L)
+                } else if (!isMqttReady && connectStartedAtMs > 0L && System.currentTimeMillis() - connectStartedAtMs > 8_000L) {
+                    Log.w(TAG, "Cloud relay MQTT handshake/CONNACK timed out after 8s; rotating broker")
+                    cleanupSocket(ws)
+                    try {
+                        ws.cancel()
+                    } catch (_: Exception) {}
+                    backoffMs = 400L
+                    delay(300L)
                 } else {
                     backoffMs = 400L
-                    delay(2000)
+                    delay(1000L)
                 }
             }
         }
@@ -100,6 +113,7 @@ class LifelineCloudRelay(
     fun reconnectNow() {
         if (!isRunning || !RemoteControlState.isCloudRelayEnabled.value) return
         isMqttReady = false
+        connectStartedAtMs = 0L
         pingJob?.cancel()
         pingJob = null
         val old = activeWebSocket
@@ -113,6 +127,7 @@ class LifelineCloudRelay(
     fun stop() {
         isRunning = false
         isMqttReady = false
+        connectStartedAtMs = 0L
         pingJob?.cancel()
         pingJob = null
         loopJob?.cancel()
@@ -125,6 +140,11 @@ class LifelineCloudRelay(
     }
 
     fun isConnected(): Boolean = isMqttReady && activeWebSocket != null
+
+    fun canSendMediaFrame(): Boolean {
+        val ws = activeWebSocket ?: return false
+        return isMqttReady && ws.queueSize() < 196_608L
+    }
 
     private fun currentCreds(): Pair<String, String> {
         return RemoteControlState.cloudDeviceId.value to RemoteControlState.pairingPin.value
@@ -179,11 +199,11 @@ class LifelineCloudRelay(
         }
     }
 
-    fun publishFrame(mode: String, jpegBytes: ByteArray) {
-        if (!isMqttReady || !RemoteControlState.isCloudRelayEnabled.value) return
+    fun publishFrame(mode: String, jpegBytes: ByteArray): Boolean {
+        if (!canSendMediaFrame() || !RemoteControlState.isCloudRelayEnabled.value) return false
         val (devId, pin) = currentCreds()
         val topic = "${topicRoot(devId, pin)}/frame"
-        try {
+        return try {
             val frameJson = JSONObject().apply {
                 put("mode", mode)
                 put("ts", System.currentTimeMillis())
@@ -193,6 +213,7 @@ class LifelineCloudRelay(
             sendMqttPublish(topic, encrypted, retain = false)
         } catch (e: Exception) {
             Log.w(TAG, "publishFrame failed: ${e.message}")
+            false
         }
     }
 
@@ -221,6 +242,7 @@ class LifelineCloudRelay(
         RemoteControlState.setCloudRelayStatus("CONNECTING")
         synchronized(rxLock) { rxBuffer.reset() }
         isMqttReady = false
+        connectStartedAtMs = System.currentTimeMillis()
 
         val request = Request.Builder()
             .url(url)
@@ -262,6 +284,7 @@ class LifelineCloudRelay(
             activeWebSocket = null
         }
         isMqttReady = false
+        connectStartedAtMs = 0L
         pingJob?.cancel()
         pingJob = null
         if (isRunning && RemoteControlState.isCloudRelayEnabled.value) {
@@ -360,6 +383,10 @@ class LifelineCloudRelay(
                     lastPingSentAtMs = 0L
                 }
             }
+            14 -> { // DISCONNECT
+                cleanupSocket(ws)
+                try { ws.close(1000, "Broker sent DISCONNECT") } catch (_: Exception) {}
+            }
         }
     }
 
@@ -367,11 +394,13 @@ class LifelineCloudRelay(
         pingJob?.cancel()
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive && isRunning && activeWebSocket === ws) {
-                delay(10_000L)
+                delay(12_000L)
                 if (!isActive || !isRunning || activeWebSocket !== ws) break
                 val now = System.currentTimeMillis()
-                if (lastRxAtMs > 0L && now - lastRxAtMs > 24_000L) {
-                    Log.w(TAG, "Cloud relay heartbeat timeout (${now - lastRxAtMs}ms); forcing instant reconnect")
+                val pingTimedOut = lastPingSentAtMs > 0L && now - lastPingSentAtMs > 16_000L
+                val rxTimedOut = lastRxAtMs > 0L && now - lastRxAtMs > 28_000L
+                if (pingTimedOut || rxTimedOut) {
+                    Log.w(TAG, "Cloud relay heartbeat timeout (rx=${now - lastRxAtMs}ms); forcing instant reconnect")
                     cleanupSocket(ws)
                     try {
                         ws.cancel()
@@ -393,8 +422,8 @@ class LifelineCloudRelay(
         }
     }
 
-    private fun sendMqttPublish(topic: String, payload: ByteArray, retain: Boolean = false) {
-        val ws = activeWebSocket ?: return
+    private fun sendMqttPublish(topic: String, payload: ByteArray, retain: Boolean = false): Boolean {
+        val ws = activeWebSocket ?: return false
         val topicBytes = topic.toByteArray(StandardCharsets.UTF_8)
         val body = ByteArrayOutputStream()
         body.write((topicBytes.size ushr 8) and 0xFF)
@@ -406,7 +435,15 @@ class LifelineCloudRelay(
         packet.write(if (retain) 0x31 else 0x30) // PUBLISH QoS 0 (+ RETAIN if requested)
         writeRemainingLength(packet, body.size())
         packet.write(body.toByteArray())
-        ws.send(packet.toByteArray().toByteString())
+        val ok = try {
+            ws.send(packet.toByteArray().toByteString())
+        } catch (_: Exception) {
+            false
+        }
+        if (!ok) {
+            cleanupSocket(ws)
+        }
+        return ok
     }
 
     private fun buildMqttConnect(clientId: String): ByteArray {
@@ -417,7 +454,7 @@ class LifelineCloudRelay(
         body.write('M'.code); body.write('Q'.code); body.write('T'.code); body.write('T'.code)
         body.write(0x04) // Protocol Level 3.1.1
         body.write(0x02) // Clean Session
-        body.write(0x00); body.write(0x1E) // KeepAlive 30s
+        body.write(0x00); body.write(0x3C) // KeepAlive 60s
         body.write((clientBytes.size ushr 8) and 0xFF)
         body.write(clientBytes.size and 0xFF)
         body.write(clientBytes)

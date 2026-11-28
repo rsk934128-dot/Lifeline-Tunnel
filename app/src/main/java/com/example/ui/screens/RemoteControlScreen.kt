@@ -59,6 +59,7 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
     val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
     val remoteCameraFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
     val remoteCameraTorch by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
+    val cameraStatusNote by viewModel.cameraStatusNote.collectAsStateWithLifecycle()
     val isMicStreamingToWeb by viewModel.isMicStreamingToWeb.collectAsStateWithLifecycle()
     val micLevelPct by viewModel.micLevelPct.collectAsStateWithLifecycle()
     val micStatusNote by viewModel.micStatusNote.collectAsStateWithLifecycle()
@@ -848,7 +849,13 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                                     )
                                 )
                                 Text(
-                                    text = "ওয়েবসাইট থেকে ফোনের ফ্রন্ট/ব্যাক ক্যামেরা লাইভ দেখুন",
+                                    text = if (isCameraStreamingToWeb) {
+                                        "ওয়েবসাইট থেকে ফোনের ফ্রন্ট/ব্যাক ক্যামেরা লাইভ চলছে ($cameraStatusNote)"
+                                    } else if (cameraStatusNote != "OFF") {
+                                        "ক্যামেরা স্ট্যাটাস: $cameraStatusNote"
+                                    } else {
+                                        "ওয়েবসাইট থেকে ফোনের ফ্রন্ট/ব্যাক ক্যামেরা লাইভ দেখুন"
+                                    },
                                     style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary)
                                 )
                             }

@@ -123,6 +123,9 @@ object RemoteControlState {
     private val _remoteCameraTorch = MutableStateFlow(false)
     val remoteCameraTorch = _remoteCameraTorch.asStateFlow()
 
+    private val _cameraStatusNote = MutableStateFlow("OFF")
+    val cameraStatusNote = _cameraStatusNote.asStateFlow()
+
     // Live Microphone Web Stream State
     private val _isMicStreamingToWeb = MutableStateFlow(false)
     val isMicStreamingToWeb = _isMicStreamingToWeb.asStateFlow()
@@ -182,8 +185,11 @@ object RemoteControlState {
     val commandEvents = _commandEvents.asSharedFlow()
 
     val latestScreenFrame = AtomicReference<ByteArray?>(null)
+    val screenFrameSeq = AtomicLong(0L)
     val latestCameraFrame = AtomicReference<ByteArray?>(null)
     val cameraFrameSeq = AtomicLong(0L)
+    val latestCameraSnapshot = AtomicReference<ByteArray?>(null)
+    val cameraSnapshotAt = AtomicLong(0L)
     val latestAudioChunk = AtomicReference<AudioChunkSnapshot?>(null)
     val latestTelemetry = AtomicReference(RemoteTelemetrySnapshot())
     val activeCloudFeedMode = AtomicReference("screen")
@@ -353,8 +359,26 @@ object RemoteControlState {
         }
     }
 
-    fun setCameraStreamingToWeb(active: Boolean) {
+    fun pushScreenFrame(jpegBytes: ByteArray) {
+        latestScreenFrame.set(jpegBytes)
+        screenFrameSeq.incrementAndGet()
+    }
+
+    fun pushCameraFrame(jpegBytes: ByteArray, alsoSaveSnapshot: Boolean = false) {
+        latestCameraFrame.set(jpegBytes)
+        cameraFrameSeq.incrementAndGet()
+        if (alsoSaveSnapshot) {
+            latestCameraSnapshot.set(jpegBytes)
+            cameraSnapshotAt.set(System.currentTimeMillis())
+        }
+    }
+
+    fun setCameraStreamingToWeb(
+        active: Boolean,
+        statusNote: String = if (active) "STARTING" else "OFF"
+    ) {
         _isCameraStreamingToWeb.value = active
+        _cameraStatusNote.value = statusNote
         appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ?.edit()?.putBoolean(KEY_CAMERA_STREAM_ENABLED, active)?.apply()
         if (!active) {
@@ -363,8 +387,15 @@ object RemoteControlState {
         }
     }
 
+    fun setCameraStatusNote(note: String) {
+        _cameraStatusNote.value = note
+    }
+
     fun setCameraFacingBack(back: Boolean) {
         _remoteCameraFacingBack.value = back
+        if (!back) {
+            _remoteCameraTorch.value = false
+        }
     }
 
     fun setCameraTorch(enabled: Boolean) {

@@ -668,12 +668,12 @@
           </div>
 
           <div class="screen-toolbar" id="cameraToolbar" style="display:none;">
-            <button class="btn-primary" style="flex:1" onclick="sendCmd('START_CAMERA_STREAM')">▶ Start Cam</button>
-            <button class="btn-secondary" style="flex:1" onclick="requestRemoteCameraSnapshot()">📸 Snap</button>
-            <button class="btn-ghost" style="flex:0.8" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip</button>
-            <button class="btn-warning" style="flex:0.8" onclick="sendCmd('TOGGLE_CAMERA_TORCH')">🔦 Torch</button>
+            <button class="btn-primary" id="btnCamStart" style="flex:1" onclick="sendCmd('START_CAMERA_STREAM')">▶ Start Cam</button>
+            <button class="btn-secondary" id="btnCamSnap" style="flex:1" onclick="requestRemoteCameraSnapshot()">📸 Snap</button>
+            <button class="btn-ghost" id="btnCamFlip" style="flex:0.85" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip</button>
+            <button class="btn-warning" id="btnCamTorch" style="flex:0.9" onclick="sendCmd('TOGGLE_CAMERA_TORCH')">🔦 Torch</button>
             <button class="btn-ghost" style="flex:0.7" onclick="toggleFullscreenScreen()">⛶</button>
-            <button class="btn-danger" style="flex:0.8" onclick="sendCmd('STOP_CAMERA_STREAM')">⏹ Stop</button>
+            <button class="btn-danger" id="btnCamStop" style="flex:0.8" onclick="sendCmd('STOP_CAMERA_STREAM')">⏹ Stop</button>
           </div>
         </div>
 
@@ -1051,6 +1051,9 @@
     let talkAudioSeq = 0;
     let lastSnapshotHoldUntil = 0;
     let pendingSnapshotDownload = false;
+    let pendingSnapshotTimer = null;
+    let pendingCameraStartUntil = 0;
+    let isVisualFetching = false;
     let globalKillSwitchArmed = false;
     let currentWorkspaceTab = "console";
     let adminUnlocked = true;
@@ -1058,6 +1061,16 @@
     const ADMIN_PASS_KEY = "lifeline_admin_passcode_v1";
     let adminAuditLogs = [];
     const cloudSessions = new Map(); // devId -> CloudSession
+
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
 
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
@@ -1196,6 +1209,8 @@
         this.brokerIdx = 0;
         this.reconnectAttempts = 0;
         this.connectStartedAt = 0;
+        this.readyAt = 0;
+        this.lastDevicePayloadAt = 0;
         this.lastRxAt = 0;
         this.lastKeepAliveAt = 0;
         this.lastPingSentAt = 0;
@@ -1260,6 +1275,7 @@
         this.ready = false;
         this.rxBuf = new Uint8Array(0);
         this.connectStartedAt = Date.now();
+        this.readyAt = 0;
         this.lastRxAt = Date.now();
         this.lastKeepAliveAt = 0;
         this.lastPingSentAt = 0;
@@ -1365,6 +1381,14 @@
           this.forceReconnect("Idle RX timeout");
           return false;
         }
+        if (this.readyAt > 0 && this.lastDevicePayloadAt < this.readyAt && now - this.readyAt > 5500) {
+          this.forceReconnect("No device telemetry on this broker — rotating", true);
+          return false;
+        }
+        if (this.lastDevicePayloadAt > 0 && now - this.lastDevicePayloadAt > 20000) {
+          this.forceReconnect("Device telemetry stalled — rotating broker", true);
+          return false;
+        }
         try {
           this.ws.send(new Uint8Array([0xc0, 0x00])); // MQTT PINGREQ
           this.lastKeepAliveAt = now;
@@ -1413,6 +1437,10 @@
             }
             return;
           }
+          if (this.readyAt > 0 && this.lastDevicePayloadAt < this.readyAt && now - this.readyAt > 5500) {
+            this.forceReconnect("Dual-broker auto-sync rotation", true);
+            return;
+          }
           if ((this.awaitingPongAt > 0 && now - this.awaitingPongAt > 14000) ||
               (this.lastRxAt > 0 && now - this.lastRxAt > 24000)) {
             this.forceReconnect("Stale open socket", wakeTriggered);
@@ -1457,6 +1485,7 @@
             clearTimeout(this.connectWatchdogTimer);
             this.connectWatchdogTimer = null;
             this.ready = true;
+            this.readyAt = Date.now();
             this.reconnectAttempts = 0;
             try {
               this.ws.send(buildMqttSubscribe(1, [
@@ -1475,7 +1504,7 @@
               if (this.sendKeepAlivePing()) {
                 this.sendViewerPing();
               }
-            }, 8000);
+            }, 6000);
             setTimeout(() => this.sendViewerPing(), 120);
           } else {
             this.forceReconnect("CONNACK rejected");
@@ -1503,6 +1532,7 @@
           const payload = pkt.subarray(idx);
           try {
             const obj = await decryptBytes(payload, this.aesKey);
+            this.lastDevicePayloadAt = Date.now();
             if (topic.endsWith("/status")) {
               this.dev.status = obj;
               this.dev.online = true;
@@ -2366,9 +2396,9 @@
           return;
         }
         try {
-          const res = await fetch(`${dev.target}/api/status`, {
+          const res = await fetchWithTimeout(`${dev.target}/api/status`, {
             headers: { "X-Lifeline-Pin": dev.pin }
-          });
+          }, 3500);
           if (res.ok) {
             dev.status = await res.json();
             dev.online = true;
@@ -2396,6 +2426,8 @@
       ph.style.display = "none";
       if (pendingSnapshotDownload) {
         pendingSnapshotDownload = false;
+        clearTimeout(pendingSnapshotTimer);
+        pendingSnapshotTimer = null;
         lastSnapshotHoldUntil = Date.now() + 30000;
         downloadSnapshot();
         showToast("✅ রিমোট ক্যামেরা স্ন্যাপশট ক্যাপচার ও ডাউনলোড সম্পন্ন!");
@@ -2411,17 +2443,25 @@
         return;
       }
       if (dev.transport === "cloud") {
-        const activeFeed = feedMode === "camera" ? dev.status?.cameraStreaming : dev.status?.screenSharingActive;
+        const startingGrace = feedMode === "camera" && Date.now() < pendingCameraStartUntil;
+        const activeFeed = feedMode === "camera"
+          ? (dev.status?.cameraStreaming || startingGrace)
+          : dev.status?.screenSharingActive;
         if (!activeFeed && Date.now() > lastSnapshotHoldUntil) {
           clearVisualPreview();
         }
         return;
       }
-      const endpoint = feedMode === "camera" ? "/api/camera.jpg" : "/api/screen.jpg";
+      if (isVisualFetching) return;
+      isVisualFetching = true;
+      const wantsSnap = feedMode === "camera" && Date.now() <= lastSnapshotHoldUntil;
+      const endpoint = feedMode === "camera"
+        ? `/api/camera.jpg?t=${Date.now()}${wantsSnap ? "&snapshot=1" : ""}`
+        : `/api/screen.jpg?t=${Date.now()}`;
       try {
-        const res = await fetch(`${dev.target}${endpoint}?t=${Date.now()}`, {
+        const res = await fetchWithTimeout(`${dev.target}${endpoint}`, {
           headers: { "X-Lifeline-Pin": dev.pin }
-        });
+        }, 2200);
         if (res.status === 200) {
           const blob = await res.blob();
           const objUrl = URL.createObjectURL(blob);
@@ -2430,10 +2470,12 @@
           img.src = objUrl;
           img.style.display = "block";
           ph.style.display = "none";
-        } else {
+        } else if (!wantsSnap && !(feedMode === "camera" && Date.now() < pendingCameraStartUntil)) {
           clearVisualPreview();
         }
-      } catch (_) {}
+      } catch (_) {} finally {
+        isVisualFetching = false;
+      }
     }
 
     function clearVisualPreview() {
@@ -2452,6 +2494,7 @@
         : 'মোবাইলের লাইভ ক্যামেরা দেখতে নিচে <b>▶ Start Cam</b> চাপুন অথবা ফোনের Remote ট্যাবে <b>"Live Camera Stream"</b> অন করুন।';
       clearVisualPreview();
       const dev = getActiveDevice();
+      if (dev && dev.status) renderStatus(dev.status, dev);
       if (dev && dev.transport === "cloud") {
         cloudSessions.get(dev.id)?.sendCommand("VIEWER_PING", { feedMode });
       } else {
@@ -2489,6 +2532,8 @@
         if (action === "STOP_SCREEN_SHARE") dev.status.screenSharingActive = false;
         if (action === "START_CAMERA_STREAM") dev.status.cameraStreaming = true;
         if (action === "STOP_CAMERA_STREAM") dev.status.cameraStreaming = false;
+        if (action === "SWITCH_CAMERA_LENS") dev.status.cameraBack = !dev.status.cameraBack;
+        if (action === "TOGGLE_CAMERA_TORCH") dev.status.cameraTorch = !dev.status.cameraTorch;
         if (dev.status) renderStatus(dev.status, dev);
         return { ok: true, message: `[DEMO ${dev.label}] ${action}` };
       }
@@ -2496,24 +2541,39 @@
         const sess = ensureCloudSession(dev);
         return await sess.sendCommand(action, payload);
       }
-      const res = await fetch(`${dev.target}/api/command`, {
+      const res = await fetchWithTimeout(`${dev.target}/api/command`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Lifeline-Pin": dev.pin
         },
         body: JSON.stringify({ action, ...payload })
-      });
+      }, 5000);
       return await res.json();
     }
 
     async function sendCmd(action, payload = {}) {
       const dev = getActiveDevice();
       if (!dev) return showToast("আগে একটি ডিভাইস যুক্ত বা সিলেক্ট করুন।", true);
+      if (action === "START_CAMERA_STREAM") {
+        pendingCameraStartUntil = Date.now() + 5000;
+        if (feedMode !== "camera") selectFeedMode("camera");
+      } else if (action === "STOP_CAMERA_STREAM") {
+        pendingCameraStartUntil = 0;
+        lastSnapshotHoldUntil = 0;
+        if (dev.status) {
+          dev.status.cameraStreaming = false;
+          renderStatus(dev.status, dev);
+        }
+        if (feedMode === "camera") clearVisualPreview();
+      }
       try {
         const data = await sendCmdToDevice(dev, action, payload);
         showToast(data.message || `Executed ${action}`, !data.ok);
-        if (dev.transport === "lan") await pollAllDevices();
+        if (dev.transport === "lan") {
+          await pollAllDevices();
+          if (action === "START_CAMERA_STREAM") setTimeout(refreshVisualFeed, 500);
+        }
       } catch (e) {
         showToast("Command error: " + e.message, true);
       }
@@ -2638,21 +2698,31 @@
       }
 
       lastSnapshotHoldUntil = Date.now() + 25000;
+      pendingCameraStartUntil = Date.now() + 5000;
       pendingSnapshotDownload = true;
+      clearTimeout(pendingSnapshotTimer);
+      pendingSnapshotTimer = setTimeout(() => {
+        if (pendingSnapshotDownload) {
+          pendingSnapshotDownload = false;
+          showToast("⏱️ Snapshot timeout — ফোনে Camera পারমিশন ও নোটিফিকেশন চেক করুন।", true);
+        }
+      }, 10000);
       showToast("📸 রিমোট ফোনের ক্যামেরা স্ন্যাপশট ক্যাপচার হচ্ছে...");
       const res = await sendCmdToDevice(dev, "CAPTURE_CAMERA_SNAPSHOT").catch(e => ({ ok: false, message: e.message }));
       if (res && !res.ok) {
         pendingSnapshotDownload = false;
+        clearTimeout(pendingSnapshotTimer);
         showToast(res.message || "Snapshot failed", true);
       } else if (dev.transport === "lan") {
         setTimeout(async () => {
           await refreshVisualFeed();
           if (pendingSnapshotDownload && img.src && img.style.display !== "none") {
             pendingSnapshotDownload = false;
+            clearTimeout(pendingSnapshotTimer);
             downloadSnapshot();
             showToast("✅ রিমোট ক্যামেরা স্ন্যাপশট সেভ সম্পন্ন!");
           }
-        }, 700);
+        }, 900);
       }
     }
 
@@ -2731,13 +2801,45 @@
       const feedBadge = document.getElementById("feedBadge");
       const activeVisual = feedMode === "camera" ? d.cameraStreaming : d.screenSharingActive;
       if (activeVisual) {
+        if (feedMode === "camera") pendingCameraStartUntil = 0;
         feedBadge.textContent = feedMode === "camera"
           ? `LIVE ${d.cameraBack ? "BACK" : "FRONT"} CAM`
           : "LIVE SCREEN";
         feedBadge.className = "badge badge-ok";
+      } else if (feedMode === "camera" && (d.cameraStatusNote === "OPEN_APP_OR_TAP_NOTIF" || d.cameraStatusNote === "PERMISSION_NEEDED" || d.cameraStatusNote === "CAMERA_BUSY_OR_UNAVAILABLE")) {
+        pendingCameraStartUntil = 0;
+        feedBadge.textContent = d.cameraStatusNote;
+        feedBadge.className = "badge badge-err";
       } else {
         feedBadge.textContent = "WAITING CONSENT";
         feedBadge.className = "badge badge-warn";
+      }
+
+      const btnCamStart = document.getElementById("btnCamStart");
+      const btnCamFlip = document.getElementById("btnCamFlip");
+      const btnCamTorch = document.getElementById("btnCamTorch");
+      if (btnCamStart) {
+        btnCamStart.textContent = d.cameraStreaming ? "● Cam Live" : "▶ Start Cam";
+        btnCamStart.style.opacity = d.cameraStreaming ? "0.75" : "1";
+      }
+      if (btnCamFlip) {
+        btnCamFlip.textContent = d.cameraBack ? "🔄 Back" : "🔄 Front";
+      }
+      if (btnCamTorch) {
+        btnCamTorch.textContent = d.cameraTorch ? "🔦 Torch ON" : "🔦 Torch";
+        btnCamTorch.className = d.cameraTorch ? "btn-danger" : "btn-warning";
+      }
+      const feedHelp = document.getElementById("feedHelpText");
+      if (feedHelp && feedMode === "camera") {
+        if (d.cameraStatusNote === "OPEN_APP_OR_TAP_NOTIF") {
+          feedHelp.innerHTML = "⚠️ Android 14+ নিরাপত্তার কারণে ফোনের নোটিফিকেশন ট্যাপ করুন অথবা অ্যাপে Remote ট্যাবে <b>Live Camera</b> সুইচ অন করুন।";
+        } else if (d.cameraStatusNote === "PERMISSION_NEEDED") {
+          feedHelp.innerHTML = "⚠️ ফোনের অ্যাপে <b>🌐 Remote</b> ট্যাবে <b>Live Camera Stream</b> অন করে CAMERA পারমিশন দিন।";
+        } else if (d.cameraStatusNote === "CAMERA_BUSY_OR_UNAVAILABLE") {
+          feedHelp.innerHTML = "⚠️ ফোনের ক্যামেরা অন্য কাজে ব্যস্ত বা অনুপলব্ধ—আবার চেষ্টা করুন।";
+        } else {
+          feedHelp.innerHTML = 'মোবাইলের লাইভ ক্যামেরা দেখতে নিচে <b>▶ Start Cam</b> চাপুন অথবা ফোনের Remote ট্যাবে <b>"Live Camera Stream"</b> অন করুন।';
+        }
       }
 
       const micBadge = document.getElementById("micBadge");

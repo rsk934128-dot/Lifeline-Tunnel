@@ -206,7 +206,7 @@ class LifelineScreenShareService : Service() {
                     val baos = ByteArrayOutputStream()
                     cropped.compress(Bitmap.CompressFormat.JPEG, 60, baos)
                     cropped.recycle()
-                    RemoteControlState.latestScreenFrame.set(baos.toByteArray())
+                    RemoteControlState.pushScreenFrame(baos.toByteArray())
                 } catch (e: Exception) {
                     Log.w(TAG, "Frame encode non-fatal: ${e.message}")
                 } finally {
@@ -228,6 +228,7 @@ class LifelineScreenShareService : Service() {
             mediaProjection = projection
             RemoteControlState.setScreenSharingActive(true)
             RemoteControlState.recordActivity("Screen Share started by device owner")
+            LifelineRemoteService.publishStatusNow()
         } catch (e: Exception) {
             Log.e(TAG, "Error setting up VirtualDisplay", e)
             stopCapture()
@@ -237,6 +238,7 @@ class LifelineScreenShareService : Service() {
 
     private fun stopCapture() {
         RemoteControlState.setScreenSharingActive(false)
+        LifelineRemoteService.publishStatusNow()
         try {
             virtualDisplay?.release()
         } catch (_: Exception) {}

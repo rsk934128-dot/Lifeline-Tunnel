@@ -15,6 +15,7 @@ import android.content.Intent
 import com.example.service.LifelineVpnService
 import com.example.service.LifelineMeshService
 import com.example.service.LifelineMicService
+import com.example.service.LifelineCameraService
 import com.example.service.LifelineIntercomPlayer
 import com.example.service.LifelineRemoteService
 import com.example.service.LifelineScreenShareService
@@ -124,6 +125,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     val isCameraStreamingToWeb: StateFlow<Boolean> = RemoteControlState.isCameraStreamingToWeb
     val remoteCameraFacingBack: StateFlow<Boolean> = RemoteControlState.remoteCameraFacingBack
     val remoteCameraTorch: StateFlow<Boolean> = RemoteControlState.remoteCameraTorch
+    val cameraStatusNote: StateFlow<String> = RemoteControlState.cameraStatusNote
     val isMicStreamingToWeb: StateFlow<Boolean> = RemoteControlState.isMicStreamingToWeb
     val micLevelPct: StateFlow<Int> = RemoteControlState.micLevelPct
     val micStatusNote: StateFlow<String> = RemoteControlState.micStatusNote
@@ -1626,29 +1628,47 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setCameraStreamingToWeb(enabled: Boolean) {
-        RemoteControlState.setCameraStreamingToWeb(enabled)
-        if (enabled && !RemoteControlState.isWebServerRunning.value) {
-            startWebPortal()
-        }
-        LifelineRemoteService.syncCamera(app)
-        viewModelScope.launch {
-            repository.insertLog(
-                TunnelLogEntity(
-                    level = "INFO",
-                    message = if (enabled) "📷 Live Camera Stream to Web Portal ENABLED." else "📷 Live Camera Stream stopped."
+        if (enabled) {
+            if (!RemoteControlState.isWebServerRunning.value) {
+                startWebPortal()
+            }
+            val started = LifelineCameraService.start(app)
+            viewModelScope.launch {
+                repository.insertLog(
+                    TunnelLogEntity(
+                        level = if (started) "INFO" else "WARN",
+                        message = if (started) {
+                            "📷 Live Camera Stream to Web Portal ENABLED."
+                        } else {
+                            "📷 Could not start Live Camera Stream (check CAMERA permission)."
+                        }
+                    )
                 )
-            )
+            }
+        } else {
+            LifelineCameraService.stop(app)
+            viewModelScope.launch {
+                repository.insertLog(
+                    TunnelLogEntity(
+                        level = "INFO",
+                        message = "📷 Live Camera Stream stopped."
+                    )
+                )
+            }
         }
     }
 
     fun toggleRemoteCameraLens() {
         RemoteControlState.setCameraFacingBack(!RemoteControlState.remoteCameraFacingBack.value)
-        LifelineRemoteService.syncCamera(app)
+        LifelineCameraService.syncState(app)
+        LifelineRemoteService.publishStatusNow()
     }
 
     fun toggleRemoteCameraTorch() {
-        RemoteControlState.setCameraTorch(!RemoteControlState.remoteCameraTorch.value)
-        LifelineRemoteService.syncCamera(app)
+        val next = !RemoteControlState.remoteCameraTorch.value
+        RemoteControlState.setCameraTorch(next)
+        LifelineCameraService.applyTorchDirect(app, next)
+        LifelineRemoteService.publishStatusNow()
     }
 
     fun setMicStreamingToWeb(enabled: Boolean) {

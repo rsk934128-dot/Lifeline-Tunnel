@@ -12,7 +12,10 @@ import android.provider.CallLog
 import android.provider.Telephony
 import android.telephony.SmsManager
 import android.util.Log
+import android.util.Size
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
@@ -26,17 +29,36 @@ object RemoteDeviceBridge {
     private const val TAG = "RemoteDeviceBridge"
     private val lastFrameAt = AtomicLong(0L)
 
-    fun buildCameraAnalysisUseCase(executor: Executor): ImageAnalysis {
+    fun resetCameraFrameThrottle() {
+        lastFrameAt.set(0L)
+    }
+
+    fun buildCameraAnalysisUseCase(
+        executor: Executor,
+        bypassStreamCheck: Boolean = false,
+        minIntervalMs: Long = 160L,
+        onFrameCaptured: ((ByteArray) -> Unit)? = null
+    ): ImageAnalysis {
+        val resolutionSelector = ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(640, 480),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+            )
+            .build()
+
         return ImageAnalysis.Builder()
+            .setResolutionSelector(resolutionSelector)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build().apply {
                 setAnalyzer(executor) { imageProxy ->
                     try {
-                        if (!RemoteControlState.isCameraStreamingToWeb.value) {
+                        if (!bypassStreamCheck && !RemoteControlState.isCameraStreamingToWeb.value) {
                             return@setAnalyzer
                         }
                         val now = System.currentTimeMillis()
-                        if (now - lastFrameAt.get() < 260L) {
+                        if (!bypassStreamCheck && now - lastFrameAt.get() < minIntervalMs) {
                             return@setAnalyzer
                         }
                         lastFrameAt.set(now)
@@ -54,7 +76,7 @@ object RemoteDeviceBridge {
                                 matrix,
                                 true
                             ).also {
-                                if (it != rawBitmap) rawBitmap.recycle()
+                                if (it != rawBitmap && !rawBitmap.isRecycled) rawBitmap.recycle()
                             }
                         } else {
                             rawBitmap
@@ -66,17 +88,18 @@ object RemoteDeviceBridge {
                                 .toInt()
                                 .coerceAtLeast(240)
                             Bitmap.createScaledBitmap(rotated, maxWidth, newHeight, true).also {
-                                if (it != rotated) rotated.recycle()
+                                if (it != rotated && !rotated.isRecycled) rotated.recycle()
                             }
                         } else {
                             rotated
                         }
 
                         val baos = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 65, baos)
-                        scaled.recycle()
-                        RemoteControlState.latestCameraFrame.set(baos.toByteArray())
-                        RemoteControlState.cameraFrameSeq.incrementAndGet()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+                        if (!scaled.isRecycled) scaled.recycle()
+                        val bytes = baos.toByteArray()
+                        RemoteControlState.pushCameraFrame(bytes, alsoSaveSnapshot = bypassStreamCheck)
+                        onFrameCaptured?.invoke(bytes)
                     } catch (e: Exception) {
                         Log.w(TAG, "Camera frame encode non-fatal: ${e.message}")
                     } finally {

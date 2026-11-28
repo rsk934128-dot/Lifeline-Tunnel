@@ -46,11 +46,6 @@ import android.os.Build
 import android.Manifest
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
-import androidx.camera.core.CameraSelector
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.example.data.entity.EmergencyContactEntity
 import com.example.data.entity.PayloadConfigEntity
 import com.example.data.entity.ServerEntity
@@ -61,13 +56,9 @@ import com.example.ui.viewmodel.ConnectionState
 import com.example.ui.viewmodel.LifelineViewModel
 import com.example.ui.viewmodel.SniDiagnosticResult
 import com.example.service.IncomingSmsDistressSignal
-import com.example.service.LifelineRemoteService
-import com.example.service.RemoteControlState
-import com.example.service.RemoteDeviceBridge
 import com.example.service.SmsTunnelManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.concurrent.Executors
 import androidx.compose.material.icons.automirrored.rounded.Send as IconsAutoMirroredSend
 import com.patrykandpatrick.vico.compose.axis.horizontal.rememberBottomAxis
 import com.patrykandpatrick.vico.compose.axis.vertical.rememberStartAxis
@@ -127,9 +118,6 @@ fun MainDashboard(viewModel: LifelineViewModel) {
     val isRemoteSirenActive by viewModel.isRemoteSirenActive.collectAsStateWithLifecycle()
     val remoteBannerMessage by viewModel.remoteBannerMessage.collectAsStateWithLifecycle()
     val isWebPortalRunning by viewModel.isWebPortalRunning.collectAsStateWithLifecycle()
-    val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
-    val remoteCameraFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
-    val remoteCameraTorch by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
 
     val modelProducer = remember { ChartEntryModelProducer() }
 
@@ -147,72 +135,15 @@ fun MainDashboard(viewModel: LifelineViewModel) {
 
     var activeTab by remember { mutableStateOf("🚀 Tunnel") }
 
-    // Stream live CameraX frames to the Web Portal when enabled (outside AI Vision tab, which manages its own preview)
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val remoteCamExecutor = remember { Executors.newSingleThreadExecutor() }
-    var remoteBoundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
-    var isAppForegrounded by remember {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> isAppForegrounded = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isAppForegrounded = false
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            remoteCamExecutor.shutdown()
-        }
-    }
-    DisposableEffect(isCameraStreamingToWeb, remoteCameraFacingBack, activeTab, isAppForegrounded) {
-        val hasCamPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-        if (isAppForegrounded && isCameraStreamingToWeb && activeTab != "👁️ AI Vision" && hasCamPerm) {
-            RemoteControlState.isUiCameraOwnerActive.set(true)
-            LifelineRemoteService.syncCamera(context)
-            val future = ProcessCameraProvider.getInstance(context)
-            future.addListener({
-                try {
-                    val provider = future.get()
-                    provider.unbindAll()
-                    val selector = if (remoteCameraFacingBack) {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    }
-                    val analyzer = RemoteDeviceBridge.buildCameraAnalysisUseCase(remoteCamExecutor)
-                    val cam = provider.bindToLifecycle(lifecycleOwner, selector, analyzer)
-                    remoteBoundCamera = cam
-                    cam.cameraControl.enableTorch(remoteCameraTorch)
-                } catch (_: Exception) {}
-            }, ContextCompat.getMainExecutor(context))
-        } else if (!isAppForegrounded) {
-            RemoteControlState.isUiCameraOwnerActive.set(false)
-            LifelineRemoteService.syncCamera(context)
-        }
-        onDispose {
-            remoteBoundCamera = null
-            if (activeTab != "👁️ AI Vision") {
-                try {
-                    ProcessCameraProvider.getInstance(context).get().unbindAll()
-                } catch (_: Exception) {}
-                RemoteControlState.isUiCameraOwnerActive.set(false)
-                LifelineRemoteService.syncCamera(context)
-            }
-        }
-    }
-    LaunchedEffect(remoteCameraTorch, remoteBoundCamera) {
-        remoteBoundCamera?.cameraControl?.enableTorch(remoteCameraTorch)
-    }
+    // Dialog & Admin panel state controllers
+    var showAddServerDialog by remember { mutableStateOf(false) }
+    var showAddPayloadDialog by remember { mutableStateOf(false) }
+    var showAddContactDialog by remember { mutableStateOf(false) }
+    var showAdminPanel by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.remoteTabRequest.collect { key ->
+            showAdminPanel = false
             activeTab = when (key.lowercase()) {
                 "tunnel" -> "🚀 Tunnel"
                 "payload" -> "⚙️ Payload"
@@ -224,12 +155,6 @@ fun MainDashboard(viewModel: LifelineViewModel) {
             }
         }
     }
-
-    // Dialog & Admin panel state controllers
-    var showAddServerDialog by remember { mutableStateOf(false) }
-    var showAddPayloadDialog by remember { mutableStateOf(false) }
-    var showAddContactDialog by remember { mutableStateOf(false) }
-    var showAdminPanel by remember { mutableStateOf(false) }
 
     // Android VpnService permission launcher (requests system VPN dialog to show status bar Key 🔑)
     val vpnPermissionLauncher = rememberLauncherForActivityResult(

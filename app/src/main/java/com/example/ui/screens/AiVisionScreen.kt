@@ -13,6 +13,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.*
@@ -50,6 +51,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.service.AiVisionEngine
 import com.example.service.HazardLevel
+import com.example.service.LifelineCameraService
+import com.example.service.LifelineRemoteService
 import com.example.service.RemoteControlState
 import com.example.service.RemoteDeviceBridge
 import com.example.service.VisionDetectionResult
@@ -95,22 +98,37 @@ fun AiVisionScreen(
     val remoteFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
     val remoteTorchOn by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
 
-    var cameraSelector by remember { mutableStateOf(CameraSelector.DEFAULT_BACK_CAMERA) }
+    val cameraSelector = if (remoteFacingBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
     var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
     var isLiveCameraReady by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var boundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+    var boundUseCases by remember { mutableStateOf<List<UseCase>>(emptyList()) }
     val streamExecutor = remember { Executors.newSingleThreadExecutor() }
-    DisposableEffect(Unit) {
-        onDispose {
-            streamExecutor.shutdown()
-            com.example.service.RemoteControlState.isUiCameraOwnerActive.set(false)
-            com.example.service.LifelineRemoteService.syncCamera(context)
-        }
-    }
 
-    LaunchedEffect(remoteFacingBack) {
-        cameraSelector = if (remoteFacingBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+    DisposableEffect(Unit) {
+        RemoteControlState.isUiCameraOwnerActive.set(true)
+        LifelineCameraService.stopForUiTakeover(context)
+        onDispose {
+            val toUnbind = boundUseCases
+            boundUseCases = emptyList()
+            boundCamera = null
+            if (toUnbind.isNotEmpty()) {
+                try {
+                    val future = ProcessCameraProvider.getInstance(context)
+                    if (future.isDone) {
+                        future.get().unbind(*toUnbind.toTypedArray())
+                    } else {
+                        future.addListener({
+                            try { future.get().unbind(*toUnbind.toTypedArray()) } catch (_: Exception) {}
+                        }, ContextCompat.getMainExecutor(context))
+                    }
+                } catch (_: Exception) {}
+            }
+            streamExecutor.shutdown()
+            RemoteControlState.isUiCameraOwnerActive.set(false)
+            LifelineCameraService.syncState(context)
+        }
     }
 
     // HUD scanner animation
@@ -241,11 +259,17 @@ fun AiVisionScreen(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (hasCameraPermission) {
-                        LaunchedEffect(hasCameraPermission, cameraSelector, isCameraStreamingToWeb, previewViewRef) {
+                        LaunchedEffect(hasCameraPermission, remoteFacingBack, isCameraStreamingToWeb, previewViewRef) {
                             val pv = previewViewRef ?: return@LaunchedEffect
+                            RemoteControlState.isUiCameraOwnerActive.set(true)
+                            LifelineCameraService.stopForUiTakeover(context)
                             val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                             cameraProviderFuture.addListener({
                                 val cameraProvider = cameraProviderFuture.get()
+                                val prevUseCases = boundUseCases
+                                if (prevUseCases.isNotEmpty()) {
+                                    try { cameraProvider.unbind(*prevUseCases.toTypedArray()) } catch (_: Exception) {}
+                                }
                                 val preview = Preview.Builder().build().also {
                                     it.setSurfaceProvider(pv.surfaceProvider)
                                 }
@@ -255,29 +279,28 @@ fun AiVisionScreen(
                                 imageCapture = capture
 
                                 try {
-                                    com.example.service.RemoteControlState.isUiCameraOwnerActive.set(true)
-                                    com.example.service.LifelineRemoteService.syncCamera(context)
-                                    cameraProvider.unbindAll()
-                                    val camera = if (isCameraStreamingToWeb) {
-                                        val analyzer = RemoteDeviceBridge.buildCameraAnalysisUseCase(streamExecutor)
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            cameraSelector,
-                                            preview,
-                                            capture,
-                                            analyzer
+                                    val analyzer = if (isCameraStreamingToWeb) {
+                                        RemoteDeviceBridge.buildCameraAnalysisUseCase(
+                                            executor = streamExecutor,
+                                            bypassStreamCheck = false,
+                                            minIntervalMs = 150L,
+                                            onFrameCaptured = { jpegBytes ->
+                                                LifelineRemoteService.publishCameraFrameNow(jpegBytes)
+                                            }
                                         )
-                                    } else {
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            cameraSelector,
-                                            preview,
-                                            capture
-                                        )
-                                    }
+                                    } else null
+                                    val activeList = listOfNotNull<UseCase>(preview, capture, analyzer)
+                                    val camera = cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        cameraSelector,
+                                        *activeList.toTypedArray()
+                                    )
+                                    boundUseCases = activeList
                                     boundCamera = camera
                                     isLiveCameraReady = true
-                                    camera.cameraControl.enableTorch(isTorchOn || remoteTorchOn)
+                                    if (camera.cameraInfo.hasFlashUnit()) {
+                                        camera.cameraControl.enableTorch(isTorchOn || remoteTorchOn)
+                                    }
                                 } catch (_: Exception) {
                                     isLiveCameraReady = false
                                 }
@@ -285,12 +308,16 @@ fun AiVisionScreen(
                         }
 
                         LaunchedEffect(isTorchOn, remoteTorchOn, boundCamera) {
-                            boundCamera?.cameraControl?.enableTorch(isTorchOn || remoteTorchOn)
+                            val cam = boundCamera ?: return@LaunchedEffect
+                            if (cam.cameraInfo.hasFlashUnit()) {
+                                cam.cameraControl.enableTorch(isTorchOn || remoteTorchOn)
+                            }
                         }
 
                         AndroidView(
                             factory = { ctx ->
                                 PreviewView(ctx).apply {
+                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                     scaleType = PreviewView.ScaleType.FILL_CENTER
                                 }.also { previewViewRef = it }
                             },
@@ -450,11 +477,7 @@ fun AiVisionScreen(
 
                             // Switch Camera (Front / Back)
                             IconButton(
-                                onClick = {
-                                    cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA)
-                                        CameraSelector.DEFAULT_FRONT_CAMERA
-                                    else CameraSelector.DEFAULT_BACK_CAMERA
-                                },
+                                onClick = { viewModel.toggleRemoteCameraLens() },
                                 modifier = Modifier
                                     .size(38.dp)
                                     .background(Color.Black.copy(alpha = 0.65f), CircleShape)
@@ -515,9 +538,8 @@ fun AiVisionScreen(
                         onClick = {
                             val capture = imageCapture
                             if (capture != null && hasCameraPermission) {
-                                val executor = Executors.newSingleThreadExecutor()
                                 capture.takePicture(
-                                    executor,
+                                    streamExecutor,
                                     object : ImageCapture.OnImageCapturedCallback() {
                                         override fun onCaptureSuccess(image: ImageProxy) {
                                             val bitmap = image.toBitmap()

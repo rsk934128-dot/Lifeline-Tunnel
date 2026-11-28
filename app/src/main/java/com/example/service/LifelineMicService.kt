@@ -254,6 +254,7 @@ class LifelineMicService : Service() {
                 recorder.startRecording()
                 RemoteControlState.setMicStreamingToWeb(true, "LIVE")
                 RemoteControlState.recordActivity("🎙️ Live Microphone streaming started (${captureRate}Hz -> 8kHz • 160ms)")
+                LifelineRemoteService.publishStatusNow()
 
                 // Read ~160ms per chunk (even sample count for crisp 16kHz -> 8kHz downsampling)
                 val samplesPerChunk = ((captureRate * 160) / 1000).let { if (it % 2 != 0) it + 1 else it }
@@ -310,6 +311,7 @@ class LifelineMicService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Audio capture error: ${e.message}")
                 RemoteControlState.setMicStreamingToWeb(false, "MIC_ERROR")
+                LifelineRemoteService.publishStatusNow()
             } finally {
                 releaseAudioEffects()
                 releaseMicWakeLock()
@@ -385,6 +387,7 @@ class LifelineMicService : Service() {
 
     private fun stopCapture() {
         RemoteControlState.setMicStreamingToWeb(false, "OFF")
+        LifelineRemoteService.publishStatusNow()
         captureJob?.cancel()
         captureJob = null
         releaseAudioEffects()

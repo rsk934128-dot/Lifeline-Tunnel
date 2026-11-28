@@ -167,6 +167,7 @@ class LifelineVpnService : VpnService() {
 
             vpnInterface = builder.establish()
             _isVpnActive.value = true
+            LifelineRemoteService.publishStatusNow()
             Log.i(TAG, "Lifeline VPN established! System Key 🔑 active and split-tunnel bypass verified.")
 
             vpnInterface?.let { startPacketDrainer(it) }
@@ -210,6 +211,7 @@ class LifelineVpnService : VpnService() {
         }
         vpnInterface = null
         _isVpnActive.value = false
+        LifelineRemoteService.publishStatusNow()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {}
