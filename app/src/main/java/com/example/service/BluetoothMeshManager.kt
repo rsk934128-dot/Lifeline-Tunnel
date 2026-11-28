@@ -42,6 +42,15 @@ class BluetoothMeshManager(private val context: Context) {
         // Dedicated 128-bit Service UUID for Lifeline Mesh SOS
         val MESH_SERVICE_UUID: UUID = UUID.fromString("0000B11E-0000-1000-8000-00805F9B34FB")
         val PARCEL_SERVICE_UUID = ParcelUuid(MESH_SERVICE_UUID)
+
+        @Volatile
+        private var INSTANCE: BluetoothMeshManager? = null
+
+        fun getInstance(context: Context): BluetoothMeshManager {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: BluetoothMeshManager(context.applicationContext).also { INSTANCE = it }
+            }
+        }
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager

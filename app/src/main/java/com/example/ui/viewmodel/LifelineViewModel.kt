@@ -11,9 +11,16 @@ import com.example.data.entity.EmergencyContactEntity
 import com.example.data.entity.TunnelLogEntity
 import com.example.data.repository.LifelineRepository
 import com.example.data.gemini.GeminiClient
+import android.content.Intent
 import com.example.service.LifelineVpnService
+import com.example.service.LifelineMeshService
+import com.example.service.LifelineRemoteService
+import com.example.service.LifelineScreenShareService
 import com.example.service.BluetoothMeshManager
 import com.example.service.MeshSosBeacon
+import com.example.service.RemoteControlState
+import com.example.service.RemoteDeviceBridge
+import com.example.service.RemoteTelemetrySnapshot
 import com.example.service.SmsTunnelManager
 import com.example.service.IncomingSmsDistressSignal
 import kotlinx.coroutines.Dispatchers
@@ -61,8 +68,8 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     private val _internetPing = MutableStateFlow<Int?>(null)
     val internetPing: StateFlow<Int?> = _internetPing.asStateFlow()
 
-    // Offline Bluetooth Mesh SOS Manager
-    val meshManager = BluetoothMeshManager(application)
+    // Offline Bluetooth Mesh SOS Manager (Process-level singleton survives Activity exit)
+    val meshManager = BluetoothMeshManager.getInstance(application)
     val isMeshAdvertising = meshManager.isAdvertisingActive
     val isMeshScanning = meshManager.isScanningActive
     val isMeshRelayEnabled = meshManager.isMeshRelayEnabled
@@ -71,6 +78,30 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     val discoveredMeshBeacons = meshManager.discoveredBeacons
     val meshLogs = meshManager.meshLog
     val myMeshNodeId = meshManager.myNodeId
+
+    // Background Foreground Service States
+    val isBackgroundServiceRunning = LifelineMeshService.isBackgroundServiceRunning
+    val isAlwaysOnGuardEnabled = LifelineMeshService.isAlwaysOnGuardEnabled
+
+    // Web Remote Portal & Screen Share States
+    val isWebPortalRunning: StateFlow<Boolean> = RemoteControlState.isWebServerRunning
+    val remoteServerUrl: StateFlow<String> = RemoteControlState.serverUrl
+    val remotePairingPin: StateFlow<String> = RemoteControlState.pairingPin
+    val isScreenSharingActive: StateFlow<Boolean> = RemoteControlState.isScreenSharingActive
+    val isCameraStreamingToWeb: StateFlow<Boolean> = RemoteControlState.isCameraStreamingToWeb
+    val remoteCameraFacingBack: StateFlow<Boolean> = RemoteControlState.remoteCameraFacingBack
+    val remoteCameraTorch: StateFlow<Boolean> = RemoteControlState.remoteCameraTorch
+    val isFullSmsSyncEnabled: StateFlow<Boolean> = RemoteControlState.isFullSmsSyncEnabled
+    val isCallSyncEnabled: StateFlow<Boolean> = RemoteControlState.isCallSyncEnabled
+    val liveCallState: StateFlow<String> = RemoteControlState.liveCallState
+    val liveCallNumber: StateFlow<String?> = RemoteControlState.liveCallNumber
+    val recentDeviceSms = RemoteControlState.recentDeviceSms
+    val recentDeviceCalls = RemoteControlState.recentDeviceCalls
+    val isRemoteSirenActive: StateFlow<Boolean> = RemoteControlState.isRemoteSirenActive
+    val remoteBannerMessage: StateFlow<String?> = RemoteControlState.remoteBannerMessage
+    val lastRemoteActivity: StateFlow<String?> = RemoteControlState.lastRemoteActivity
+    val connectedWebClients: StateFlow<List<String>> = RemoteControlState.connectedWebClients
+    val remoteTabRequest: SharedFlow<String> = RemoteControlState.remoteTabRequest
 
     // Offline GSM SMS Tunneling Flows
     val incomingSmsSignal: StateFlow<IncomingSmsDistressSignal?> = SmsTunnelManager.activeIncomingSignal
@@ -230,6 +261,11 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             val isKillSwitch = prefs.getBoolean("kill_switch_enabled", false)
             _killSwitchEnabled.value = isKillSwitch
 
+            val isGuardEnabled = prefs.getBoolean("background_guard_enabled", false)
+            if (isGuardEnabled) {
+                LifelineMeshService.setAlwaysOnGuard(application, true)
+            }
+
             val savedServerId = prefs.getInt("last_used_server_id", -1)
             val savedPayloadId = prefs.getInt("last_used_payload_id", -1)
             val savedProtocol = prefs.getString("last_used_protocol", "WIREGUARD") ?: "WIREGUARD"
@@ -246,7 +282,14 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             val payloadToSelect = payloadList.find { it.id == savedPayloadId } ?: payloadList.find { it.isActive } ?: payloadList.firstOrNull()
             _selectedPayload.value = payloadToSelect
 
-            if (isQuickConnect && serverToSelect != null) {
+            // Restore active VPN state if service is already running in background
+            if (LifelineVpnService.isVpnActive.value) {
+                _connectionState.value = ConnectionState.CONNECTED
+                _connectionStatusText.value = "Connected • Secure Tunnel & Key 🔑 Active"
+                _isTrafficBlockedByKillSwitch.value = false
+                verifyInternetConnectivity()
+                startTrafficSimulation()
+            } else if (isQuickConnect && serverToSelect != null) {
                 repository.insertLog(
                     TunnelLogEntity(
                         level = "SUCCESS",
@@ -254,6 +297,84 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
                 startTunnel()
+            }
+        }
+
+        // Keep ViewModel connection state synchronized if user disconnects VPN via status bar notification
+        viewModelScope.launch {
+            var hadBeenActive = LifelineVpnService.isVpnActive.value
+            LifelineVpnService.isVpnActive.collect { active ->
+                if (active && _connectionState.value == ConnectionState.DISCONNECTED) {
+                    _connectionState.value = ConnectionState.CONNECTED
+                    _connectionStatusText.value = "Connected • Secure Tunnel & Key 🔑 Active"
+                    _isTrafficBlockedByKillSwitch.value = false
+                    startTrafficSimulation()
+                } else if (!active && hadBeenActive && _connectionState.value == ConnectionState.CONNECTED) {
+                    trafficJob?.cancel()
+                    _connectionState.value = ConnectionState.DISCONNECTED
+                    _connectionStatusText.value = "Tap to Establish Secure Lifeline"
+                    _downloadSpeed.value = "0.0 KB/s"
+                    _uploadSpeed.value = "0.0 KB/s"
+                }
+                hadBeenActive = active
+            }
+        }
+
+        // Keep RemoteControlState telemetry snapshot synchronized for the Web Portal
+        viewModelScope.launch {
+            combine(
+                _isInternetWorking,
+                _internetPing,
+                _activeProtocol,
+                _downloadSpeed,
+                _uploadSpeed,
+                _killSwitchEnabled,
+                _locationLatitude,
+                _locationLongitude,
+                logs
+            ) { values ->
+                val internetOk = values[0] as Boolean
+                val ping = values[1] as Int?
+                val proto = values[2] as String
+                val dl = values[3] as String
+                val ul = values[4] as String
+                val kill = values[5] as Boolean
+                val lat = values[6] as Double?
+                val lon = values[7] as Double?
+                @Suppress("UNCHECKED_CAST")
+                val logItems = values[8] as List<TunnelLogEntity>
+                RemoteTelemetrySnapshot(
+                    isInternetWorking = internetOk,
+                    internetPing = ping,
+                    protocol = proto,
+                    downloadSpeed = dl,
+                    uploadSpeed = ul,
+                    killSwitchEnabled = kill,
+                    latitude = lat,
+                    longitude = lon,
+                    recentLogs = logItems.take(15).map { "[${it.level}] ${it.message}" }
+                )
+            }.collect { snapshot ->
+                RemoteControlState.latestTelemetry.set(snapshot)
+            }
+        }
+
+        // Handle commands triggered from the Remote Web Portal
+        viewModelScope.launch {
+            RemoteControlState.commandEvents.collect { event ->
+                when (event.action) {
+                    "TOGGLE_KILL_SWITCH" -> {
+                        setKillSwitchEnabled(!_killSwitchEnabled.value)
+                    }
+                    else -> {
+                        repository.insertLog(
+                            TunnelLogEntity(
+                                level = "INFO",
+                                message = "🌐 Web Remote Command: ${event.action}${if (event.param.isNotBlank()) " (${event.param})" else ""}"
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -1069,11 +1190,14 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         val lat = _locationLatitude.value
         val lon = _locationLongitude.value
         val started = meshManager.startBroadcastingSos(type, message, lat, lon)
+        if (started) {
+            LifelineMeshService.syncState(app)
+        }
         viewModelScope.launch {
             repository.insertLog(
                 TunnelLogEntity(
                     level = "WARN",
-                    message = "📡 OFFLINE BLE MESH SOS ACTIVE: Transmitting distress beacon [$type] - '$message' (No internet/SIM required)."
+                    message = "📡 OFFLINE BLE MESH SOS ACTIVE: Transmitting distress beacon [$type] - '$message' (Background service active)."
                 )
             )
         }
@@ -1082,6 +1206,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
     fun stopMeshSosBroadcast() {
         meshManager.stopBroadcastingSos()
+        LifelineMeshService.syncState(app)
         viewModelScope.launch {
             repository.insertLog(
                 TunnelLogEntity(
@@ -1093,15 +1218,37 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startMeshScanner(): Boolean {
-        return meshManager.startScanning()
+        val started = meshManager.startScanning()
+        if (started) {
+            LifelineMeshService.syncState(app)
+        }
+        return started
     }
 
     fun stopMeshScanner() {
         meshManager.stopScanning()
+        LifelineMeshService.syncState(app)
     }
 
     fun setMeshRelayEnabled(enabled: Boolean) {
         meshManager.setMeshRelayEnabled(enabled)
+        LifelineMeshService.syncState(app)
+    }
+
+    fun setAlwaysOnBackgroundGuard(enabled: Boolean) {
+        LifelineMeshService.setAlwaysOnGuard(app, enabled)
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = if (enabled) {
+                        "🛡️ Background Lifeline Guard ENABLED: App services stay active after exit."
+                    } else {
+                        "Background Lifeline Guard disabled."
+                    }
+                )
+            )
+        }
     }
 
     fun simulateNearbyMeshNode(
@@ -1151,14 +1298,143 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         SmsTunnelManager.clearHistory()
     }
 
+    // --- WEB REMOTE PORTAL & CONSENTED SCREEN SHARE ---
+
+    fun startWebPortal() {
+        LifelineRemoteService.start(app)
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "SUCCESS",
+                    message = "🌐 Web Remote Control Portal started at ${RemoteControlState.serverUrl.value}"
+                )
+            )
+        }
+    }
+
+    fun stopWebPortal() {
+        LifelineRemoteService.stop(app)
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = "Web Remote Control Portal stopped."
+                )
+            )
+        }
+    }
+
+    fun refreshWebPortalUrl() {
+        RemoteControlState.refreshLocalIpUrl()
+    }
+
+    fun regenerateRemotePin() {
+        val newPin = RemoteControlState.regeneratePin()
+        if (RemoteControlState.isWebServerRunning.value) {
+            LifelineRemoteService.start(app)
+        }
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = "🔐 Remote Pairing PIN rotated to $newPin"
+                )
+            )
+        }
+    }
+
+    fun startScreenShare(resultCode: Int, data: Intent) {
+        LifelineScreenShareService.start(app, resultCode, data)
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = "🖥️ Live Screen Sharing started with user consent."
+                )
+            )
+        }
+    }
+
+    fun stopScreenShare() {
+        LifelineScreenShareService.stop(app)
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = "Screen Sharing stopped."
+                )
+            )
+        }
+    }
+
+    fun stopRemoteSiren() {
+        LifelineRemoteService.stopSiren(app)
+    }
+
+    fun clearRemoteBanner() {
+        RemoteControlState.setRemoteBannerMessage(null)
+    }
+
+    fun setCameraStreamingToWeb(enabled: Boolean) {
+        RemoteControlState.setCameraStreamingToWeb(enabled)
+        if (enabled && !RemoteControlState.isWebServerRunning.value) {
+            startWebPortal()
+        }
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = if (enabled) "📷 Live Camera Stream to Web Portal ENABLED." else "📷 Live Camera Stream stopped."
+                )
+            )
+        }
+    }
+
+    fun toggleRemoteCameraLens() {
+        RemoteControlState.setCameraFacingBack(!RemoteControlState.remoteCameraFacingBack.value)
+    }
+
+    fun toggleRemoteCameraTorch() {
+        RemoteControlState.setCameraTorch(!RemoteControlState.remoteCameraTorch.value)
+    }
+
+    fun setFullSmsSyncEnabled(enabled: Boolean) {
+        RemoteControlState.setFullSmsSyncEnabled(enabled)
+        if (enabled) {
+            if (!RemoteControlState.isWebServerRunning.value) {
+                startWebPortal()
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                RemoteDeviceBridge.syncDeviceSmsInbox(app)
+            }
+        }
+    }
+
+    fun setCallSyncEnabled(enabled: Boolean) {
+        RemoteControlState.setCallSyncEnabled(enabled)
+        if (enabled) {
+            if (!RemoteControlState.isWebServerRunning.value) {
+                startWebPortal()
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                RemoteDeviceBridge.syncRecentCallLog(app)
+            }
+        }
+    }
+
+    fun refreshSmsAndCalls() {
+        viewModelScope.launch(Dispatchers.IO) {
+            RemoteDeviceBridge.syncDeviceSmsInbox(app)
+            RemoteDeviceBridge.syncRecentCallLog(app)
+        }
+    }
+
     override fun onCleared() {
         trafficJob?.cancel()
         connectionJob?.cancel()
         stopLocationTracking()
-        meshManager.destroy()
-        try {
-            LifelineVpnService.stop(getApplication())
-        } catch (_: Exception) {}
+        // NOTE: Do NOT stop LifelineVpnService, LifelineRemoteService, or destroy BluetoothMeshManager here!
+        // They run in dedicated Foreground Services so the app continues working seamlessly after exit.
         super.onCleared()
     }
 }

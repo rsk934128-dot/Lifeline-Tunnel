@@ -117,11 +117,12 @@ object SmsTunnelManager {
                 }
 
                 val openIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                     putExtra("OPEN_EMERGENCY_ALARM", true)
                     putExtra("SENDER_NUMBER", signal.senderNumber)
                     putExtra("SOS_TYPE", signal.sosType)
                     putExtra("MESSAGE", signal.message)
+                    putExtra("LOCATION_COORDS", signal.locationCoords)
                 }
 
                 val pendingIntent = PendingIntent.getActivity(
@@ -247,5 +248,25 @@ object SmsTunnelManager {
 
     fun clearHistory() {
         _incomingSignalsHistory.value = emptyList()
+    }
+
+    fun restoreFromIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra("OPEN_EMERGENCY_ALARM", false) && _activeIncomingSignal.value == null) {
+            val sender = intent.getStringExtra("SENDER_NUMBER") ?: "Unknown"
+            val sosType = intent.getStringExtra("SOS_TYPE") ?: "SOS EMERGENCY"
+            val message = intent.getStringExtra("MESSAGE") ?: "Emergency distress signal received"
+            val coords = intent.getStringExtra("LOCATION_COORDS")
+            val signal = IncomingSmsDistressSignal(
+                senderNumber = sender,
+                sosType = sosType,
+                message = message,
+                locationCoords = coords
+            )
+            _activeIncomingSignal.value = signal
+            if (_incomingSignalsHistory.value.none { it.senderNumber == sender && it.message == message }) {
+                _incomingSignalsHistory.value = listOf(signal) + _incomingSignalsHistory.value.take(49)
+            }
+        }
     }
 }

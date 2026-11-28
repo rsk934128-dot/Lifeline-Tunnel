@@ -45,6 +45,9 @@ import android.os.Build
 import android.Manifest
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
+import androidx.camera.core.CameraSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.example.data.entity.EmergencyContactEntity
 import com.example.data.entity.PayloadConfigEntity
 import com.example.data.entity.ServerEntity
@@ -54,9 +57,11 @@ import com.example.ui.viewmodel.AiState
 import com.example.ui.viewmodel.ConnectionState
 import com.example.ui.viewmodel.LifelineViewModel
 import com.example.service.IncomingSmsDistressSignal
+import com.example.service.RemoteDeviceBridge
 import com.example.service.SmsTunnelManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 import androidx.compose.material.icons.automirrored.rounded.Send as IconsAutoMirroredSend
 import com.patrykandpatrick.vico.compose.axis.horizontal.rememberBottomAxis
 import com.patrykandpatrick.vico.compose.axis.vertical.rememberStartAxis
@@ -108,6 +113,13 @@ fun MainDashboard(viewModel: LifelineViewModel) {
     val uploadHistory by viewModel.uploadHistory.collectAsStateWithLifecycle()
     val incomingSmsSignal by viewModel.incomingSmsSignal.collectAsStateWithLifecycle()
     val smsStatusMessage by viewModel.smsStatusMessage.collectAsStateWithLifecycle()
+    val isBackgroundServiceRunning by viewModel.isBackgroundServiceRunning.collectAsStateWithLifecycle()
+    val isAlwaysOnGuardEnabled by viewModel.isAlwaysOnGuardEnabled.collectAsStateWithLifecycle()
+    val isRemoteSirenActive by viewModel.isRemoteSirenActive.collectAsStateWithLifecycle()
+    val remoteBannerMessage by viewModel.remoteBannerMessage.collectAsStateWithLifecycle()
+    val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
+    val remoteCameraFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
+    val remoteCameraTorch by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
 
     val modelProducer = remember { ChartEntryModelProducer() }
 
@@ -124,6 +136,63 @@ fun MainDashboard(viewModel: LifelineViewModel) {
     }
 
     var activeTab by remember { mutableStateOf("🚀 Tunnel") }
+
+    // Stream live CameraX frames to the Web Portal when enabled (outside AI Vision tab, which manages its own preview)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val remoteCamExecutor = remember { Executors.newSingleThreadExecutor() }
+    var remoteBoundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { remoteCamExecutor.shutdown() }
+    }
+    DisposableEffect(isCameraStreamingToWeb, remoteCameraFacingBack, activeTab) {
+        val hasCamPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (isCameraStreamingToWeb && activeTab != "👁️ AI Vision" && hasCamPerm) {
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                try {
+                    val provider = future.get()
+                    provider.unbindAll()
+                    val selector = if (remoteCameraFacingBack) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                    val analyzer = RemoteDeviceBridge.buildCameraAnalysisUseCase(remoteCamExecutor)
+                    val cam = provider.bindToLifecycle(lifecycleOwner, selector, analyzer)
+                    remoteBoundCamera = cam
+                    cam.cameraControl.enableTorch(remoteCameraTorch)
+                } catch (_: Exception) {}
+            }, ContextCompat.getMainExecutor(context))
+        }
+        onDispose {
+            remoteBoundCamera = null
+            if (activeTab != "👁️ AI Vision") {
+                try {
+                    ProcessCameraProvider.getInstance(context).get().unbindAll()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+    LaunchedEffect(remoteCameraTorch, remoteBoundCamera) {
+        remoteBoundCamera?.cameraControl?.enableTorch(remoteCameraTorch)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.remoteTabRequest.collect { key ->
+            activeTab = when (key.lowercase()) {
+                "tunnel" -> "🚀 Tunnel"
+                "payload" -> "⚙️ Payload"
+                "trust" -> "🛡️ Trust"
+                "sos" -> "🆘 SOS"
+                "vision" -> "👁️ AI Vision"
+                "remote" -> "🌐 Remote"
+                else -> activeTab
+            }
+        }
+    }
 
     // Dialog state controllers
     var showAddServerDialog by remember { mutableStateOf(false) }
@@ -146,8 +215,21 @@ fun MainDashboard(viewModel: LifelineViewModel) {
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    val requestNotificationPermissionIfNeeded = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     val onToggleConnect = {
         if (connectionState == ConnectionState.DISCONNECTED) {
+            requestNotificationPermissionIfNeeded()
             val vpnIntent = try {
                 VpnService.prepare(context)
             } catch (e: Exception) {
@@ -375,6 +457,52 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                                     fontFamily = FontFamily.Monospace
                                 )
                             )
+                        }
+                    }
+                }
+            }
+
+            // Remote Web Portal Alert / Siren Banner
+            if (isRemoteSirenActive || !remoteBannerMessage.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("remote_alert_banner_card"),
+                    colors = CardDefaults.cardColors(containerColor = CyberError.copy(alpha = 0.16f)),
+                    border = BorderStroke(1.dp, CyberError),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = remoteBannerMessage ?: "🚨 Remote Emergency Siren Active!",
+                            style = TextStyle(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyberTextPrimary
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        if (isRemoteSirenActive) {
+                            TextButton(
+                                onClick = { viewModel.stopRemoteSiren() },
+                                modifier = Modifier.testTag("banner_silence_siren_button")
+                            ) {
+                                Text("🔇 Silence", color = CyberError, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                            }
+                        }
+                        TextButton(
+                            onClick = { viewModel.clearRemoteBanner() },
+                            modifier = Modifier.testTag("banner_dismiss_button")
+                        ) {
+                            Text("OK", color = CyberPrimary, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
                     }
                 }
@@ -1276,7 +1404,7 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val tabsList = listOf("🚀 Tunnel", "⚙️ Payload", "🛡️ Trust", "🆘 SOS", "👁️ AI Vision")
+                val tabsList = listOf("🚀 Tunnel", "⚙️ Payload", "🛡️ Trust", "🆘 SOS", "👁️ AI Vision", "🌐 Remote")
                 tabsList.forEach { tab ->
                     val isSelected = activeTab == tab
                     Surface(
@@ -1340,7 +1468,13 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                         batterySaverEnabled = batterySaverEnabled,
                         onBatterySaverChange = { viewModel.setBatterySaverEnabled(it) },
                         killSwitchEnabled = killSwitchEnabled,
-                        onKillSwitchChange = { viewModel.setKillSwitchEnabled(it) }
+                        onKillSwitchChange = { viewModel.setKillSwitchEnabled(it) },
+                        isAlwaysOnGuardEnabled = isAlwaysOnGuardEnabled,
+                        isBackgroundServiceRunning = isBackgroundServiceRunning,
+                        onAlwaysOnGuardChange = { enabled ->
+                            if (enabled) requestNotificationPermissionIfNeeded()
+                            viewModel.setAlwaysOnBackgroundGuard(enabled)
+                        }
                     )
                     "🆘 SOS" -> SOSLifelineView(
                         contacts = contacts,
@@ -1354,6 +1488,9 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                     "👁️ AI Vision" -> AiVisionScreen(
                         viewModel = viewModel,
                         onNavigateToSos = { activeTab = "🆘 SOS" }
+                    )
+                    "🌐 Remote" -> RemoteControlScreen(
+                        viewModel = viewModel
                     )
                 }
             }
@@ -2275,7 +2412,10 @@ fun TrustSecurityView(
     batterySaverEnabled: Boolean,
     onBatterySaverChange: (Boolean) -> Unit,
     killSwitchEnabled: Boolean,
-    onKillSwitchChange: (Boolean) -> Unit
+    onKillSwitchChange: (Boolean) -> Unit,
+    isAlwaysOnGuardEnabled: Boolean,
+    isBackgroundServiceRunning: Boolean,
+    onAlwaysOnGuardChange: (Boolean) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -2477,6 +2617,75 @@ fun TrustSecurityView(
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = CyberBackground,
                             checkedTrackColor = CyberError,
+                            uncheckedThumbColor = CyberTextMuted,
+                            uncheckedTrackColor = CyberSurfaceVariant
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(CyberSurfaceVariant.copy(alpha = 0.5f))
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Persistent Background Service Guard Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Background Lifeline Service",
+                                style = TextStyle(
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyberTextPrimary,
+                                    fontSize = 13.sp
+                                )
+                            )
+                            if (isBackgroundServiceRunning) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    color = CyberPrimary.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(4.dp),
+                                    border = BorderStroke(1.dp, CyberPrimary)
+                                ) {
+                                    Text(
+                                        text = "ACTIVE",
+                                        style = TextStyle(
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CyberPrimary,
+                                            fontFamily = FontFamily.Monospace
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "অ্যাপ থেকে বের হয়ে গেলেও বা মিনিমাইজ করলেও ব্যাকগ্রাউন্ডে VPN, Mesh SOS রাডার ও SMS অ্যালার্ম সচল রাখবে।",
+                            style = TextStyle(
+                                color = CyberTextSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Switch(
+                        checked = isAlwaysOnGuardEnabled,
+                        onCheckedChange = onAlwaysOnGuardChange,
+                        modifier = Modifier.testTag("background_guard_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = CyberBackground,
+                            checkedTrackColor = CyberPrimary,
                             uncheckedThumbColor = CyberTextMuted,
                             uncheckedTrackColor = CyberSurfaceVariant
                         )

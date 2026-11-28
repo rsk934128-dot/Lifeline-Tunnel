@@ -50,6 +50,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.service.AiVisionEngine
 import com.example.service.HazardLevel
+import com.example.service.RemoteControlState
+import com.example.service.RemoteDeviceBridge
 import com.example.service.VisionDetectionResult
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.LifelineViewModel
@@ -89,9 +91,23 @@ fun AiVisionScreen(
         hasCameraPermission = granted
     }
 
+    val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
+    val remoteFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
+    val remoteTorchOn by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
+
     var cameraSelector by remember { mutableStateOf(CameraSelector.DEFAULT_BACK_CAMERA) }
     var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
     var isLiveCameraReady by remember { mutableStateOf(false) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var boundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+    val streamExecutor = remember { Executors.newSingleThreadExecutor() }
+    DisposableEffect(Unit) {
+        onDispose { streamExecutor.shutdown() }
+    }
+
+    LaunchedEffect(remoteFacingBack) {
+        cameraSelector = if (remoteFacingBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+    }
 
     // HUD scanner animation
     val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
@@ -221,39 +237,56 @@ fun AiVisionScreen(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (hasCameraPermission) {
-                        AndroidView(
-                            factory = { ctx ->
-                                val previewView = PreviewView(ctx).apply {
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                        LaunchedEffect(hasCameraPermission, cameraSelector, isCameraStreamingToWeb, previewViewRef) {
+                            val pv = previewViewRef ?: return@LaunchedEffect
+                            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+                            cameraProviderFuture.addListener({
+                                val cameraProvider = cameraProviderFuture.get()
+                                val preview = Preview.Builder().build().also {
+                                    it.setSurfaceProvider(pv.surfaceProvider)
                                 }
-                                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                                cameraProviderFuture.addListener({
-                                    val cameraProvider = cameraProviderFuture.get()
-                                    val preview = Preview.Builder().build().also {
-                                        it.setSurfaceProvider(previewView.surfaceProvider)
-                                    }
-                                    val capture = ImageCapture.Builder()
-                                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                                        .build()
-                                    imageCapture = capture
+                                val capture = ImageCapture.Builder()
+                                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                    .build()
+                                imageCapture = capture
 
-                                    try {
-                                        cameraProvider.unbindAll()
-                                        val camera = cameraProvider.bindToLifecycle(
+                                try {
+                                    cameraProvider.unbindAll()
+                                    val camera = if (isCameraStreamingToWeb) {
+                                        val analyzer = RemoteDeviceBridge.buildCameraAnalysisUseCase(streamExecutor)
+                                        cameraProvider.bindToLifecycle(
+                                            lifecycleOwner,
+                                            cameraSelector,
+                                            preview,
+                                            capture,
+                                            analyzer
+                                        )
+                                    } else {
+                                        cameraProvider.bindToLifecycle(
                                             lifecycleOwner,
                                             cameraSelector,
                                             preview,
                                             capture
                                         )
-                                        isLiveCameraReady = true
-                                        // Torch sync
-                                        camera.cameraControl.enableTorch(isTorchOn)
-                                    } catch (_: Exception) {
-                                        isLiveCameraReady = false
                                     }
-                                }, ContextCompat.getMainExecutor(ctx))
+                                    boundCamera = camera
+                                    isLiveCameraReady = true
+                                    camera.cameraControl.enableTorch(isTorchOn || remoteTorchOn)
+                                } catch (_: Exception) {
+                                    isLiveCameraReady = false
+                                }
+                            }, ContextCompat.getMainExecutor(context))
+                        }
 
-                                previewView
+                        LaunchedEffect(isTorchOn, remoteTorchOn, boundCamera) {
+                            boundCamera?.cameraControl?.enableTorch(isTorchOn || remoteTorchOn)
+                        }
+
+                        AndroidView(
+                            factory = { ctx ->
+                                PreviewView(ctx).apply {
+                                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                                }.also { previewViewRef = it }
                             },
                             modifier = Modifier.fillMaxSize()
                         )

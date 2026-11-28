@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0d1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Lifeline Tunnel Multi-Device Remote Screen, Live Camera, Two-Way SMS, Call & Offline Mesh SOS Web Portal" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <title>Lifeline Tunnel • Multi-Device Remote Screen, Camera, Call & SMS Console</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-alt: #21262d;
+      --border: #30363d;
+      --primary: #00e676;
+      --secondary: #00b0ff;
+      --warning: #ffd600;
+      --danger: #ff1744;
+      --text: #f0f6fc;
+      --muted: #8b949e;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at top right, rgba(0, 176, 255, 0.08), transparent 40%),
+                  radial-gradient(circle at bottom left, rgba(0, 230, 118, 0.06), transparent 40%),
+                  var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      min-height: 100vh;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 18px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 16px 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      margin-bottom: 14px;
+    }
+
+    .brand h1 {
+      font-family: var(--mono);
+      font-size: 1.22rem;
+      color: var(--primary);
+      letter-spacing: 1px;
+    }
+
+    .brand p {
+      color: var(--muted);
+      font-size: 0.84rem;
+      margin-top: 2px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+    .dot.online { background: var(--primary); box-shadow: 0 0 10px var(--primary); }
+    .dot.demo { background: var(--warning); box-shadow: 0 0 10px var(--warning); }
+    .dot.offline { background: var(--danger); }
+
+    .connect-bar {
+      display: grid;
+      grid-template-columns: 1.1fr 1.8fr 0.9fr auto auto;
+      gap: 10px;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      margin-bottom: 14px;
+      align-items: end;
+    }
+
+    @media (max-width: 980px) {
+      .connect-bar { grid-template-columns: 1fr; }
+    }
+
+    label.field-label {
+      display: block;
+      font-size: 0.72rem;
+      font-family: var(--mono);
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 5px;
+      letter-spacing: 0.5px;
+    }
+
+    input, select, textarea {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 0.9rem;
+      font-family: var(--sans);
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--secondary);
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 10px 14px;
+      font-weight: 700;
+      font-size: 0.84rem;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+      min-height: 40px;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .btn-primary { background: var(--primary); color: #05140c; }
+    .btn-secondary { background: rgba(0, 176, 255, 0.15); color: var(--secondary); border-color: rgba(0, 176, 255, 0.45); }
+    .btn-warning { background: rgba(255, 214, 0, 0.14); color: var(--warning); border-color: rgba(255, 214, 0, 0.45); }
+    .btn-danger { background: rgba(255, 23, 68, 0.16); color: var(--danger); border-color: rgba(255, 23, 68, 0.5); }
+    .btn-ghost { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
+    .btn-mini { padding: 4px 8px; min-height: 28px; font-size: 0.74rem; border-radius: 6px; }
+
+    /* MULTI-DEVICE FLEET BAR */
+    .fleet-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+
+    .fleet-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .device-chip {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      min-width: 220px;
+      max-width: 290px;
+      flex: 1 1 220px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .device-chip.active {
+      border-color: var(--primary);
+      background: rgba(0, 230, 118, 0.08);
+      box-shadow: 0 0 0 1px rgba(0, 230, 118, 0.35);
+    }
+    .device-chip-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .device-chip-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 800;
+      font-size: 0.88rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .device-chip-meta {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .fleet-broadcast {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .toast {
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      font-family: var(--mono);
+      display: none;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+    .toast.show { display: block; }
+    .toast.ok { border-color: var(--primary); color: var(--primary); }
+    .toast.err { border-color: var(--danger); color: var(--danger); }
+
+    .grid-main {
+      display: grid;
+      grid-template-columns: 390px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 1060px) {
+      .grid-main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-family: var(--mono);
+      font-size: 0.9rem;
+      font-weight: 800;
+      color: var(--secondary);
+      letter-spacing: 0.4px;
+    }
+
+    .feed-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .feed-tab {
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .feed-tab.active {
+      background: rgba(0, 176, 255, 0.16);
+      color: var(--secondary);
+      border-color: var(--secondary);
+    }
+
+    .phone-frame {
+      background: #06090e;
+      border: 2px solid var(--border);
+      border-radius: 26px;
+      padding: 12px;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 440px;
+      overflow: hidden;
+    }
+
+    .phone-frame img {
+      width: 100%;
+      max-height: 540px;
+      object-fit: contain;
+      border-radius: 16px;
+      display: none;
+    }
+
+    .screen-placeholder {
+      text-align: center;
+      padding: 24px;
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+
+    .screen-placeholder strong {
+      display: block;
+      color: var(--text);
+      margin-bottom: 8px;
+      font-size: 0.96rem;
+    }
+
+    .screen-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .metric-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px;
+    }
+
+    .metric-label {
+      font-size: 0.7rem;
+      font-family: var(--mono);
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .metric-val {
+      font-size: 0.95rem;
+      font-weight: 800;
+      font-family: var(--mono);
+      margin-top: 4px;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .split-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 740px) {
+      .split-2 { grid-template-columns: 1fr; }
+    }
+
+    .list-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      max-height: 220px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 0.77rem;
+    }
+
+    .list-item {
+      padding: 8px;
+      border-bottom: 1px solid rgba(48, 54, 61, 0.55);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .list-item:last-child { border-bottom: none; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 0.7rem;
+      font-family: var(--mono);
+      font-weight: 700;
+    }
+    .badge-ok { background: rgba(0, 230, 118, 0.16); color: var(--primary); }
+    .badge-warn { background: rgba(255, 214, 0, 0.16); color: var(--warning); }
+    .badge-err { background: rgba(255, 23, 68, 0.18); color: var(--danger); }
+
+    .footer-note {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.78rem;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>🛡️ LIFELINE TUNNEL • MULTI-DEVICE WEB CONSOLE</h1>
+        <p>একাধিক মোবাইল ডিভাইস যুক্ত করে রিমোট স্ক্রিন, ক্যামেরা, কল, SMS এবং Mesh SOS নিয়ন্ত্রণ করুন</p>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="btn-secondary" id="btnInstallPwa" style="display:none;" onclick="installPwa()">📲 Install PWA</button>
+        <div class="status-pill" id="connPill">
+          <span class="dot" id="connDot"></span>
+          <span id="connLabel">0 DEVICES ONLINE</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- ADD / CONNECT DEVICE FORM -->
+    <div class="connect-bar">
+      <div>
+        <label class="field-label" for="deviceLabel">Device Name / Label (ঐচ্ছিক)</label>
+        <input id="deviceLabel" type="text" placeholder="যেমন: Phone 1 / Team Lead" />
+      </div>
+      <div>
+        <label class="field-label" for="serverUrl">Phone Server URL (অ্যাপের Remote ট্যাবের URL)</label>
+        <input id="serverUrl" type="url" placeholder="http://192.168.1.100:8765" />
+      </div>
+      <div>
+        <label class="field-label" for="pairingPin">6-Digit Pairing PIN</label>
+        <input id="pairingPin" type="password" maxlength="6" placeholder="123456" />
+      </div>
+      <button class="btn-primary" id="btnAddDevice" onclick="addAndConnectDevice()">➕ Add &amp; Connect</button>
+      <button class="btn-warning" id="btnDemo" onclick="toggleDemoFleet()">Demo Fleet (2)</button>
+    </div>
+
+    <!-- MULTI-DEVICE FLEET SWITCHER & BROADCAST -->
+    <div class="fleet-card">
+      <div class="card-header" style="margin-bottom:0;">
+        <span class="card-title">📱 CONNECTED DEVICES FLEET (<span id="fleetCount">0</span>)</span>
+        <span style="font-size:0.78rem;color:var(--muted);">যেকোনো ডিভাইসে ক্লিক করে সেটি একসাথে কন্ট্রোল ও মনিটর করুন</span>
+      </div>
+
+      <div class="fleet-grid" id="fleetGrid">
+        <div style="font-size:0.82rem;color:var(--muted);padding:6px 0;">
+          কোনো ডিভাইস যুক্ত করা হয়নি। উপরে Phone URL ও 6-Digit PIN দিয়ে <b>➕ Add &amp; Connect</b> চাপুন (যত খুশি ফোন যোগ করতে পারবেন)।
+        </div>
+      </div>
+
+      <div class="fleet-broadcast" id="fleetBroadcast" style="display:none;">
+        <span style="font-family:var(--mono);font-size:0.76rem;color:var(--warning);font-weight:800;">⚡ ALL-DEVICE BROADCAST:</span>
+        <button class="btn-danger btn-mini" onclick="broadcastCmd('START_MESH_SOS', {param:'DISTRESS', message:'FLEET-WIDE EMERGENCY SOS!'})">🆘 SOS All</button>
+        <button class="btn-ghost btn-mini" onclick="broadcastCmd('STOP_MESH_SOS')">⏹ Stop SOS All</button>
+        <button class="btn-secondary btn-mini" onclick="broadcastCmd('START_MESH_SCAN')">📡 Radar All</button>
+        <button class="btn-danger btn-mini" onclick="broadcastCmd('TRIGGER_FIND_SIREN', {message:'🚨 সব ডিভাইসে রিমোট অ্যালার্ম চালু হয়েছে!'})">🔊 Ring All</button>
+        <button class="btn-ghost btn-mini" onclick="broadcastCmd('STOP_FIND_SIREN')">🔇 Silence All</button>
+        <button class="btn-secondary btn-mini" onclick="broadcastBannerAll()">💬 Banner All</button>
+      </div>
+    </div>
+
+    <div class="toast" id="toastBox"></div>
+
+    <div class="grid-main">
+      <!-- LEFT COLUMN: LIVE SCREEN & LIVE CAMERA VIEWER -->
+      <div>
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title" id="feedTitle">📱 LIVE SCREEN &amp; CAMERA</span>
+            <span class="badge badge-warn" id="feedBadge">SELECT DEVICE</span>
+          </div>
+
+          <div class="feed-tabs">
+            <button class="feed-tab active" id="tabScreen" onclick="selectFeedMode('screen')">📱 Phone Screen</button>
+            <button class="feed-tab" id="tabCamera" onclick="selectFeedMode('camera')">📷 Live Camera</button>
+          </div>
+
+          <div class="phone-frame" id="phoneFrame">
+            <img id="liveFeedImg" alt="Live Mobile Visual Feed" />
+            <div class="screen-placeholder" id="feedPlaceholder">
+              <strong>ফিড বন্ধ আছে / Feed Inactive</strong>
+              <p id="feedHelpText">মোবাইলের লাইভ স্ক্রিন দেখতে ফোনের অ্যাপে <b>🌐 Remote</b> ট্যাবে গিয়ে <b>"Start Screen Share"</b> চাপুন।</p>
+            </div>
+          </div>
+
+          <div class="screen-toolbar" id="screenToolbar">
+            <button class="btn-secondary" style="flex:1" onclick="downloadSnapshot()">📸 Snapshot</button>
+            <button class="btn-ghost" style="flex:1" onclick="toggleFullscreenScreen()">⛶ Fullscreen</button>
+            <button class="btn-danger" style="flex:1" onclick="sendCmd('STOP_SCREEN_SHARE')">⏹ Stop Share</button>
+          </div>
+
+          <div class="screen-toolbar" id="cameraToolbar" style="display:none;">
+            <button class="btn-secondary" style="flex:1" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip Cam</button>
+            <button class="btn-warning" style="flex:1" onclick="sendCmd('TOGGLE_CAMERA_TORCH')">🔦 Torch</button>
+            <button class="btn-ghost" style="flex:1" onclick="downloadSnapshot()">📸 Snap</button>
+            <button class="btn-danger" style="flex:1" onclick="sendCmd('STOP_CAMERA_STREAM')">⏹ Stop</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">📲 REMOTE APP NAVIGATION</span>
+          </div>
+          <p style="font-size:0.8rem;color:var(--muted);margin-bottom:10px;">সক্রিয় ডিভাইসের অ্যাপে নির্দিষ্ট ট্যাব খুলুন:</p>
+          <div class="btn-row">
+            <button class="btn-ghost" onclick="sendCmd('SWITCH_TAB', {param:'tunnel'})">🚀 Tunnel</button>
+            <button class="btn-ghost" onclick="sendCmd('SWITCH_TAB', {param:'payload'})">⚙️ Payload</button>
+            <button class="btn-ghost" onclick="sendCmd('SWITCH_TAB', {param:'trust'})">🛡️ Trust</button>
+            <button class="btn-ghost" onclick="sendCmd('SWITCH_TAB', {param:'sos'})">🆘 SOS</button>
+            <button class="btn-ghost" onclick="sendCmd('SWITCH_TAB', {param:'vision'})">👁️ AI Vision</button>
+            <button class="btn-ghost" onclick="sendCmd('SWITCH_TAB', {param:'remote'})">🌐 Remote</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: ACTIVE DEVICE CONTROLS, SMS, CALLS & TELEMETRY -->
+      <div>
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title" id="activeDeviceTitle">📊 LIVE DEVICE TELEMETRY</span>
+            <span class="badge badge-ok" id="nodeBadge">NODE: --</span>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-box">
+              <div class="metric-label">VPN Status</div>
+              <div class="metric-val" id="mVpn">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Protocol / Ping</div>
+              <div class="metric-val" id="mPing">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">DL / UL Speed</div>
+              <div class="metric-val" id="mSpeed">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Live Call State</div>
+              <div class="metric-val" id="mCallState">IDLE</div>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button class="btn-secondary" onclick="pollAllDevices()">🔄 Refresh All</button>
+            <button class="btn-ghost" onclick="sendCmd('REFRESH_SMS_AND_CALLS')">📥 Sync SMS &amp; Calls</button>
+            <button class="btn-warning" onclick="sendCmd('TOGGLE_KILL_SWITCH')">🛡️ Kill Switch</button>
+            <button class="btn-danger" onclick="sendCmd('DISCONNECT_VPN')">🔌 Disconnect VPN</button>
+          </div>
+          <p id="gpsLine" style="margin-top:10px;font-size:0.8rem;font-family:var(--mono);color:var(--muted);">📍 GPS: Waiting telemetry...</p>
+        </div>
+
+        <div class="split-2">
+          <!-- SMS INBOX & TWO-WAY WEB MESSAGING -->
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">✉️ SMS INBOX &amp; WEB REPLY</span>
+              <span class="badge badge-warn" id="smsSyncBadge">SYNC OFF</span>
+            </div>
+            <label class="field-label" for="smsPhone">Recipient Phone Number</label>
+            <input id="smsPhone" type="tel" placeholder="+8801XXXXXXXXX" style="margin-bottom:8px;" />
+            <label class="field-label" for="smsBody">Message Text</label>
+            <input id="smsBody" type="text" placeholder="Type SMS reply or SOS message..." style="margin-bottom:8px;" />
+            <div class="btn-row" style="margin-bottom:10px;">
+              <button class="btn-primary" style="flex:1" onclick="sendNormalSms()">📤 Send SMS</button>
+              <button class="btn-danger" style="flex:1" onclick="sendRemoteSosSms()">🆘 Send SOS SMS</button>
+            </div>
+            <label class="field-label">Phone SMS Inbox / Sent (ট্যাপ করলে রিপ্লাই হবে)</label>
+            <div class="list-box" id="deviceSmsList" style="margin-bottom:8px;">ফোনের Remote ট্যাবে "SMS ইনবক্স সিঙ্ক" চালু করুন।</div>
+            <label class="field-label">Lifeline Emergency SMS Signals</label>
+            <div class="list-box" id="smsList" style="max-height:110px;">No emergency SMS signals yet.</div>
+          </div>
+
+          <!-- CALL MONITOR, CALL LOG & REMOTE DIALER -->
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">📞 CALLS, LOGS &amp; DIALER</span>
+              <span class="badge badge-warn" id="callSyncBadge">SYNC OFF</span>
+            </div>
+            <label class="field-label" for="callPhone">Phone Number to Call / Alert</label>
+            <input id="callPhone" type="tel" placeholder="+8801XXXXXXXXX" style="margin-bottom:8px;" />
+            <div class="btn-row" style="margin-bottom:10px;">
+              <button class="btn-primary" style="flex:1" onclick="placePhoneCall()">📞 Call via Phone</button>
+              <button class="btn-secondary" style="flex:1" onclick="triggerCallAlert()">📲 Ring App Call UI</button>
+            </div>
+            <label class="field-label">Recent Call History</label>
+            <div class="list-box" id="callLogList" style="max-height:240px;">ফোনের Remote ট্যাবে "কল হিস্ট্রি সিঙ্ক" চালু করুন।</div>
+          </div>
+        </div>
+
+        <div class="split-2">
+          <!-- FIND DEVICE & REMOTE BANNER -->
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🚨 DEVICE LOCATOR &amp; ALERT</span>
+              <span class="badge badge-ok" id="sirenBadge">IDLE</span>
+            </div>
+            <div class="btn-row" style="margin-bottom:12px;">
+              <button class="btn-danger" style="flex:1" onclick="sendCmd('TRIGGER_FIND_SIREN', {message:'🚨 ওয়েব পোর্টাল থেকে জরুরি অ্যালার্ম চালু করা হয়েছে!'})">🔊 Ring Alarm</button>
+              <button class="btn-ghost" style="flex:1" onclick="sendCmd('STOP_FIND_SIREN')">🔇 Silence</button>
+            </div>
+            <label class="field-label" for="bannerInput">ফোনের স্ক্রিনে মেসেজ পাঠান (Remote Banner)</label>
+            <input id="bannerInput" type="text" placeholder="উদাঃ নিরাপদ স্থানে থাকুন, সাহায্য আসছে..." style="margin-bottom:8px;" />
+            <div class="btn-row">
+              <button class="btn-secondary" style="flex:1" onclick="sendBanner()">💬 Show on Screen</button>
+              <button class="btn-ghost" onclick="sendCmd('CLEAR_REMOTE_MESSAGE')">Clear</button>
+            </div>
+          </div>
+
+          <!-- BLUETOOTH MESH SOS CONTROL -->
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">📡 OFFLINE MESH SOS</span>
+              <span class="badge badge-warn" id="meshBadge">STANDBY</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+              <div>
+                <label class="field-label" for="sosType">SOS Type</label>
+                <select id="sosType">
+                  <option value="DISTRESS">DISTRESS</option>
+                  <option value="MEDICAL">MEDICAL</option>
+                  <option value="FIRE">FIRE</option>
+                  <option value="RESCUE">RESCUE</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="sosMsg">Beacon Note</label>
+                <input id="sosMsg" type="text" value="REMOTE SOS: Need Urgent Help!" />
+              </div>
+            </div>
+            <div class="btn-row" style="margin-bottom:8px;">
+              <button class="btn-danger" style="flex:1" onclick="startMeshSos()">🆘 Start SOS</button>
+              <button class="btn-ghost" style="flex:1" onclick="sendCmd('STOP_MESH_SOS')">⏹ Stop SOS</button>
+            </div>
+            <div class="btn-row">
+              <button class="btn-secondary" style="flex:1" onclick="sendCmd('START_MESH_SCAN')">📡 Scan Radar</button>
+              <button class="btn-ghost" onclick="sendCmd('STOP_MESH_SCAN')">Stop Scan</button>
+              <button class="btn-warning" onclick="sendCmd('TOGGLE_RELAY')">🔁 Relay</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- DISCOVERED MESH BEACONS & LOGS -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">🛰️ NEARBY MESH BEACONS &amp; SYSTEM LOGS</span>
+          </div>
+          <div class="split-2">
+            <div>
+              <label class="field-label">Discovered Mesh Beacons</label>
+              <div class="list-box" id="beaconList" style="max-height:130px;">No nearby SOS beacons detected.</div>
+            </div>
+            <div>
+              <label class="field-label">Live System Logs</label>
+              <div class="list-box" id="logList" style="max-height:130px;">Waiting for telemetry...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="footer-note">
+      Lifeline Tunnel Multi-Device Remote Portal • Concurrent Browser &amp; Multi-Phone Fleet Control
+    </p>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "lifeline_device_fleet_v1";
+    let devices = []; // { id, label, url, pin, online, isDemo, status }
+    let activeDeviceId = null;
+    let feedMode = "screen"; // "screen" or "camera"
+    let statusTimer = null;
+    let visualTimer = null;
+    let latestBlobUrl = null;
+    let deferredInstallPrompt = null;
+
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      const btn = document.getElementById("btnInstallPwa");
+      if (btn) btn.style.display = "inline-flex";
+    });
+
+    async function installPwa() {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      const btn = document.getElementById("btnInstallPwa");
+      if (btn) btn.style.display = "none";
+    }
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const urlInput = document.getElementById("serverUrl");
+      const pinInput = document.getElementById("pairingPin");
+
+      loadSavedDevices();
+      if (window.location.port === "8765") {
+        urlInput.value = window.location.origin;
+      } else {
+        urlInput.value = localStorage.getItem("lifeline_remote_url") || "http://192.168.1.100:8765";
+      }
+      const savedPin = localStorage.getItem("lifeline_remote_pin");
+      if (savedPin) pinInput.value = savedPin;
+
+      renderFleet();
+      if (devices.length > 0) {
+        pollAllDevices();
+      }
+      startPolling();
+    });
+
+    function loadSavedDevices() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            devices = parsed.filter(d => !d.isDemo).map(d => ({
+              id: d.id,
+              label: d.label || "",
+              url: d.url,
+              pin: d.pin,
+              online: false,
+              isDemo: false,
+              status: null
+            }));
+            if (devices.length > 0) activeDeviceId = devices[0].id;
+          }
+        }
+      } catch (_) {}
+    }
+
+    function saveDevices() {
+      const persist = devices.filter(d => !d.isDemo).map(d => ({
+        id: d.id,
+        label: d.label,
+        url: d.url,
+        pin: d.pin
+      }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(persist));
+    }
+
+    function getActiveDevice() {
+      return devices.find(d => d.id === activeDeviceId) || null;
+    }
+
+    function selectDevice(id) {
+      activeDeviceId = id;
+      const dev = getActiveDevice();
+      renderFleet();
+      if (dev && dev.status) {
+        renderStatus(dev.status, dev);
+      }
+      if (dev && !dev.isDemo) {
+        refreshVisualFeed();
+      } else {
+        clearVisualPreview();
+      }
+    }
+
+    function removeDevice(event, id) {
+      event.stopPropagation();
+      devices = devices.filter(d => d.id !== id);
+      if (activeDeviceId === id) {
+        activeDeviceId = devices.length > 0 ? devices[0].id : null;
+      }
+      saveDevices();
+      renderFleet();
+      const next = getActiveDevice();
+      if (next && next.status) {
+        renderStatus(next.status, next);
+      } else {
+        clearVisualPreview();
+      }
+      showToast("ডিভাইস তালিকা থেকে সরানো হয়েছে।");
+    }
+
+    async function addAndConnectDevice() {
+      const labelInput = document.getElementById("deviceLabel").value.trim();
+      const url = document.getElementById("serverUrl").value.trim().replace(/\/+$/, "");
+      const pin = document.getElementById("pairingPin").value.trim();
+
+      if (!url) return showToast("সার্ভার URL লিখুন (যেমন http://192.168.1.100:8765)", true);
+      if (pin.length < 4) return showToast("৬-ডিজিটের Pairing PIN লিখুন", true);
+
+      localStorage.setItem("lifeline_remote_url", url);
+      localStorage.setItem("lifeline_remote_pin", pin);
+
+      try {
+        const res = await fetch(`${url}/api/status`, {
+          headers: { "X-Lifeline-Pin": pin }
+        });
+        if (res.status === 401) {
+          return showToast("❌ ভুল Pairing PIN! ফোনের Remote ট্যাব থেকে সঠিক পিন দিন।", true);
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        // Remove demo entries once real devices are added or keep alongside cleanly
+        const existing = devices.find(d => d.url === url && !d.isDemo);
+        if (existing) {
+          existing.pin = pin;
+          existing.label = labelInput || existing.label || data.deviceName || data.nodeId;
+          existing.online = true;
+          existing.status = data;
+          activeDeviceId = existing.id;
+        } else {
+          const newId = "dev_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+          devices.push({
+            id: newId,
+            label: labelInput || data.deviceName || `Phone (${data.nodeId || devices.length + 1})`,
+            url,
+            pin,
+            online: true,
+            isDemo: false,
+            status: data
+          });
+          activeDeviceId = newId;
+        }
+
+        document.getElementById("deviceLabel").value = "";
+        saveDevices();
+        renderFleet();
+        renderStatus(data, getActiveDevice());
+        refreshVisualFeed();
+        showToast(`✅ যুক্ত হয়েছে: ${getActiveDevice().label} (মোট ${devices.length}টি ডিভাইস)`);
+      } catch (e) {
+        const mixedHint = (window.location.protocol === "https:" && url.startsWith("http://"))
+          ? ` | টিপস: HTTPS সাইট (Vercel/PWABuilder) থেকে HTTP ফোন IP ব্লক হতে পারে—Site Settings > Insecure Content 'Allow' করুন অথবা সরাসরি ${url} খুলুন।`
+          : " (ফোন ও ব্রাউজার একই Wi-Fi/Hotspot-এ আছে কিনা দেখুন)";
+        showToast(`সংযোগ ব্যর্থ: ${e.message}${mixedHint}`, true);
+      }
+    }
+
+    function toggleDemoFleet() {
+      const hasDemo = devices.some(d => d.isDemo);
+      if (hasDemo) {
+        devices = devices.filter(d => !d.isDemo);
+        activeDeviceId = devices.length > 0 ? devices[0].id : null;
+        renderFleet();
+        clearVisualPreview();
+        return showToast("Demo Fleet বন্ধ করা হয়েছে।");
+      }
+
+      const demo1 = {
+        id: "demo_1",
+        label: "Demo Phone 1 (Rescue Lead)",
+        url: "demo://phone-1",
+        pin: "000000",
+        online: true,
+        isDemo: true,
+        status: buildDemoPayload("LF-LEAD01", "Samsung Galaxy S24", true, false, 23.8103, 90.4125)
+      };
+      const demo2 = {
+        id: "demo_2",
+        label: "Demo Phone 2 (Field Scout)",
+        url: "demo://phone-2",
+        pin: "000000",
+        online: true,
+        isDemo: true,
+        status: buildDemoPayload("LF-SCT02", "Google Pixel 8", false, true, 23.8140, 90.4190)
+      };
+      devices.push(demo1, demo2);
+      activeDeviceId = demo1.id;
+      renderFleet();
+      renderStatus(demo1.status, demo1);
+      showToast("২টি Demo ডিভাইস যুক্ত হয়েছে! কার্ডে ক্লিক করে ডিভাইস পরিবর্তন বা Broadcast টেস্ট করুন।");
+    }
+
+    function buildDemoPayload(nodeId, deviceName, vpnActive, meshSos, lat, lon) {
+      return {
+        nodeId,
+        deviceName,
+        connectedViewers: 2,
+        vpnActive,
+        vpnServer: "SG-BCP-NODE-1",
+        protocol: "WIREGUARD",
+        internetPing: vpnActive ? 24 : 42,
+        downloadSpeed: vpnActive ? "312 KB/s" : "0.0 KB/s",
+        uploadSpeed: vpnActive ? "94 KB/s" : "0.0 KB/s",
+        screenSharingActive: true,
+        cameraStreaming: true,
+        cameraBack: true,
+        cameraTorch: false,
+        fullSmsSyncEnabled: true,
+        callSyncEnabled: true,
+        liveCallState: "IDLE",
+        liveCallNumber: "",
+        sirenActive: false,
+        meshAdvertising: meshSos,
+        meshScanning: true,
+        activeSosType: meshSos ? "DISTRESS" : "",
+        latitude: lat,
+        longitude: lon,
+        deviceSms: [
+          { address: "+8801712000111", body: `Status check from ${deviceName}?`, isSent: false },
+          { address: "+8801712000111", body: `${nodeId} online via Lifeline Multi-Device Web!`, isSent: true }
+        ],
+        smsHistory: [
+          { sender: "+8801712000111", type: "DISTRESS", message: "Grid down at sector 4" }
+        ],
+        callLogs: [
+          { number: "+8801712000111", name: "Rescue HQ", callType: "INCOMING", durationSec: 48 },
+          { number: "+8801819222333", name: "Unit Bravo", callType: "MISSED", durationSec: 0 }
+        ],
+        beacons: [
+          { nodeId: "PEER-402", type: "MEDICAL", distanceMeters: 8.4, message: "Need medical supplies near gate 2" }
+        ],
+        logs: [
+          `[SUCCESS] ${deviceName} (${nodeId}) connected to Multi-Device Web Portal`,
+          "[INFO] Camera, SMS & Call Bridge active"
+        ]
+      };
+    }
+
+    function renderFleet() {
+      const grid = document.getElementById("fleetGrid");
+      const countEl = document.getElementById("fleetCount");
+      const broadcastBar = document.getElementById("fleetBroadcast");
+      const onlineDevices = devices.filter(d => d.online);
+
+      countEl.textContent = String(devices.length);
+      document.getElementById("connLabel").textContent =
+        `${onlineDevices.length}/${devices.length} DEVICES ONLINE`;
+
+      const connDot = document.getElementById("connDot");
+      if (onlineDevices.some(d => !d.isDemo)) {
+        connDot.className = "dot online";
+      } else if (onlineDevices.some(d => d.isDemo)) {
+        connDot.className = "dot demo";
+      } else {
+        connDot.className = "dot";
+      }
+
+      broadcastBar.style.display = devices.length >= 2 ? "flex" : "none";
+
+      if (devices.length === 0) {
+        grid.innerHTML = `<div style="font-size:0.82rem;color:var(--muted);padding:6px 0;">কোনো ডিভাইস যুক্ত করা হয়নি। উপরে Phone URL ও 6-Digit PIN দিয়ে <b>➕ Add &amp; Connect</b> চাপুন (যত খুশি ফোন যোগ করতে পারবেন)।</div>`;
+        return;
+      }
+
+      grid.innerHTML = devices.map(d => {
+        const isActive = d.id === activeDeviceId;
+        const st = d.status || {};
+        const dotCls = d.isDemo ? "demo" : (d.online ? "online" : "offline");
+        const tags = [];
+        if (st.vpnActive) tags.push("🔑VPN");
+        if (st.meshAdvertising) tags.push("🆘SOS");
+        if (st.cameraStreaming) tags.push("📷CAM");
+        if (st.screenSharingActive) tags.push("📱SCR");
+        if (st.liveCallState && st.liveCallState !== "IDLE") tags.push("📞CALL");
+        return `
+          <div class="device-chip ${isActive ? "active" : ""}" onclick="selectDevice('${d.id}')">
+            <div class="device-chip-top">
+              <div class="device-chip-title">
+                <span class="dot ${dotCls}"></span>
+                <span>${escapeHtml(d.label || st.deviceName || "Phone")}</span>
+              </div>
+              <button class="btn-ghost btn-mini" title="Remove device" onclick="removeDevice(event, '${d.id}')">✕</button>
+            </div>
+            <div class="device-chip-meta">
+              <span>${escapeHtml(st.nodeId || d.url.replace(/^https?:\/\//, ""))}</span>
+              <span>${escapeHtml(tags.join(" ") || (d.online ? "READY" : "OFFLINE"))}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function startPolling() {
+      clearInterval(statusTimer);
+      clearInterval(visualTimer);
+      statusTimer = setInterval(pollAllDevices, 2500);
+      visualTimer = setInterval(refreshVisualFeed, 340);
+    }
+
+    async function pollAllDevices() {
+      if (devices.length === 0) return;
+      await Promise.all(devices.map(async (dev) => {
+        if (dev.isDemo) return;
+        try {
+          const res = await fetch(`${dev.url}/api/status`, {
+            headers: { "X-Lifeline-Pin": dev.pin }
+          });
+          if (res.ok) {
+            dev.status = await res.json();
+            dev.online = true;
+          } else {
+            dev.online = false;
+          }
+        } catch (_) {
+          dev.online = false;
+        }
+      }));
+      renderFleet();
+      const active = getActiveDevice();
+      if (active && active.status) {
+        renderStatus(active.status, active);
+      }
+    }
+
+    async function refreshVisualFeed() {
+      const dev = getActiveDevice();
+      const img = document.getElementById("liveFeedImg");
+      const ph = document.getElementById("feedPlaceholder");
+      if (!dev || !dev.online || dev.isDemo) {
+        img.style.display = "none";
+        ph.style.display = "block";
+        return;
+      }
+      const endpoint = feedMode === "camera" ? "/api/camera.jpg" : "/api/screen.jpg";
+      try {
+        const res = await fetch(`${dev.url}${endpoint}?t=${Date.now()}`, {
+          headers: { "X-Lifeline-Pin": dev.pin }
+        });
+        if (res.status === 200) {
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          if (latestBlobUrl) URL.revokeObjectURL(latestBlobUrl);
+          latestBlobUrl = objUrl;
+          img.src = objUrl;
+          img.style.display = "block";
+          ph.style.display = "none";
+        } else {
+          img.style.display = "none";
+          ph.style.display = "block";
+        }
+      } catch (_) {}
+    }
+
+    function clearVisualPreview() {
+      document.getElementById("liveFeedImg").style.display = "none";
+      document.getElementById("feedPlaceholder").style.display = "block";
+    }
+
+    function selectFeedMode(mode) {
+      feedMode = mode;
+      document.getElementById("tabScreen").classList.toggle("active", mode === "screen");
+      document.getElementById("tabCamera").classList.toggle("active", mode === "camera");
+      document.getElementById("screenToolbar").style.display = mode === "screen" ? "flex" : "none";
+      document.getElementById("cameraToolbar").style.display = mode === "camera" ? "flex" : "none";
+      document.getElementById("feedHelpText").innerHTML = mode === "screen"
+        ? 'মোবাইলের লাইভ স্ক্রিন দেখতে ফোনের অ্যাপে <b>🌐 Remote</b> ট্যাবে গিয়ে <b>"Start Screen Share"</b> চাপুন।'
+        : 'মোবাইলের লাইভ ক্যামেরা দেখতে ফোনের অ্যাপে <b>🌐 Remote</b> ট্যাবে গিয়ে <b>"Live Camera Stream"</b> চালু করুন।';
+      refreshVisualFeed();
+    }
+
+    async function sendCmdToDevice(dev, action, payload = {}) {
+      if (!dev) return { ok: false, message: "No device selected" };
+      if (dev.isDemo) {
+        if (action === "START_MESH_SOS") dev.status.meshAdvertising = true;
+        if (action === "STOP_MESH_SOS") dev.status.meshAdvertising = false;
+        if (action === "TRIGGER_FIND_SIREN") dev.status.sirenActive = true;
+        if (action === "STOP_FIND_SIREN") dev.status.sirenActive = false;
+        if (action === "STOP_SCREEN_SHARE") dev.status.screenSharingActive = false;
+        if (action === "STOP_CAMERA_STREAM") dev.status.cameraStreaming = false;
+        return { ok: true, message: `[DEMO ${dev.label}] ${action}` };
+      }
+      const res = await fetch(`${dev.url}/api/command`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Lifeline-Pin": dev.pin
+        },
+        body: JSON.stringify({ action, ...payload })
+      });
+      return await res.json();
+    }
+
+    async function sendCmd(action, payload = {}) {
+      const dev = getActiveDevice();
+      if (!dev) return showToast("আগে একটি ডিভাইস যুক্ত বা সিলেক্ট করুন।", true);
+      try {
+        const data = await sendCmdToDevice(dev, action, payload);
+        showToast(data.message || `Executed ${action}`, !data.ok);
+        await pollAllDevices();
+      } catch (e) {
+        showToast("Command error: " + e.message, true);
+      }
+    }
+
+    async function broadcastCmd(action, payload = {}) {
+      const targets = devices.filter(d => d.online);
+      if (targets.length === 0) return showToast("কোনো অনলাইন ডিভাইস নেই।", true);
+      let okCount = 0;
+      await Promise.all(targets.map(async (dev) => {
+        try {
+          const r = await sendCmdToDevice(dev, action, payload);
+          if (r && r.ok) okCount++;
+        } catch (_) {}
+      }));
+      await pollAllDevices();
+      showToast(`⚡ Broadcast ${action}: ${okCount}/${targets.length}টি ডিভাইসে সম্পন্ন হয়েছে!`);
+    }
+
+    function broadcastBannerAll() {
+      const msg = document.getElementById("bannerInput").value.trim() || "🚨 জরুরি নির্দেশনা: সবাই সংযুক্ত থাকুন!";
+      broadcastCmd("SHOW_REMOTE_MESSAGE", { message: msg });
+    }
+
+    function sendBanner() {
+      const msg = document.getElementById("bannerInput").value.trim();
+      if (!msg) return showToast("মেসেজ লিখুন।", true);
+      sendCmd("SHOW_REMOTE_MESSAGE", { message: msg });
+    }
+
+    function startMeshSos() {
+      const type = document.getElementById("sosType").value;
+      const msg = document.getElementById("sosMsg").value.trim();
+      sendCmd("START_MESH_SOS", { param: type, message: msg });
+    }
+
+    function sendNormalSms() {
+      const phone = document.getElementById("smsPhone").value.trim();
+      const body = document.getElementById("smsBody").value.trim();
+      if (!phone || !body) return showToast("ফোন নম্বর এবং মেসেজ লিখুন।", true);
+      sendCmd("SEND_NORMAL_SMS", { param: phone, message: body });
+    }
+
+    function sendRemoteSosSms() {
+      const phone = document.getElementById("smsPhone").value.trim();
+      const body = document.getElementById("smsBody").value.trim();
+      const type = document.getElementById("sosType").value;
+      if (!phone) return showToast("প্রাপকের ফোন নম্বর লিখুন।", true);
+      sendCmd("SEND_GSM_SMS", { param: phone, message: body || "Emergency SOS from Web Console", extra: type });
+    }
+
+    function placePhoneCall() {
+      const phone = document.getElementById("callPhone").value.trim();
+      if (!phone) return showToast("কল করার জন্য ফোন নম্বর লিখুন।", true);
+      sendCmd("PLACE_PHONE_CALL", { param: phone });
+    }
+
+    function triggerCallAlert() {
+      const phone = document.getElementById("callPhone").value.trim() || "WEB CONSOLE";
+      sendCmd("TRIGGER_CALL_SIGNAL", { param: phone, message: "Emergency Web Call Alert!" });
+    }
+
+    function fillReplyNumber(num) {
+      document.getElementById("smsPhone").value = num;
+      document.getElementById("callPhone").value = num;
+      showToast(`Selected ${num} for SMS / Call`);
+    }
+
+    function downloadSnapshot() {
+      const img = document.getElementById("liveFeedImg");
+      if (!img.src || img.style.display === "none") {
+        return showToast("স্ন্যাপশট নেওয়ার মতো কোনো লাইভ ফ্রেম নেই।", true);
+      }
+      const a = document.createElement("a");
+      a.href = img.src;
+      a.download = `lifeline_${feedMode}_${Date.now()}.jpg`;
+      a.click();
+    }
+
+    function toggleFullscreenScreen() {
+      const el = document.getElementById("phoneFrame");
+      if (!document.fullscreenElement) {
+        el.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    function showToast(msg, isError = false) {
+      const box = document.getElementById("toastBox");
+      box.textContent = msg;
+      box.className = "toast show " + (isError ? "err" : "ok");
+      clearTimeout(box._t);
+      box._t = setTimeout(() => { box.className = "toast"; }, 4500);
+    }
+
+    function renderStatus(d, dev) {
+      const titleName = dev ? (dev.label || d.deviceName || d.nodeId) : (d.deviceName || "DEVICE");
+      document.getElementById("activeDeviceTitle").textContent = `📊 ${titleName}`;
+      document.getElementById("nodeBadge").textContent = `NODE: ${d.nodeId || "--"}`;
+      document.getElementById("mVpn").textContent = d.vpnActive ? `ACTIVE (${d.vpnServer || "VPN"})` : "STANDBY";
+      document.getElementById("mVpn").style.color = d.vpnActive ? "var(--primary)" : "var(--muted)";
+      document.getElementById("mPing").textContent = `${d.protocol || "WG"} • ${d.internetPing != null ? d.internetPing + "ms" : "--"}`;
+      document.getElementById("mSpeed").textContent = `↓${d.downloadSpeed || "0"} ↑${d.uploadSpeed || "0"}`;
+
+      const callLabel = d.liveCallNumber ? `${d.liveCallState} (${d.liveCallNumber})` : (d.liveCallState || "IDLE");
+      const mCall = document.getElementById("mCallState");
+      mCall.textContent = callLabel;
+      mCall.style.color = d.liveCallState && d.liveCallState !== "IDLE" ? "var(--danger)" : "var(--primary)";
+
+      const feedBadge = document.getElementById("feedBadge");
+      const activeVisual = feedMode === "camera" ? d.cameraStreaming : d.screenSharingActive;
+      if (activeVisual) {
+        feedBadge.textContent = feedMode === "camera"
+          ? `LIVE ${d.cameraBack ? "BACK" : "FRONT"} CAM`
+          : "LIVE SCREEN";
+        feedBadge.className = "badge badge-ok";
+      } else {
+        feedBadge.textContent = "WAITING CONSENT";
+        feedBadge.className = "badge badge-warn";
+      }
+
+      const smsSyncBadge = document.getElementById("smsSyncBadge");
+      smsSyncBadge.textContent = d.fullSmsSyncEnabled ? "SYNC ON" : "SYNC OFF";
+      smsSyncBadge.className = "badge " + (d.fullSmsSyncEnabled ? "badge-ok" : "badge-warn");
+
+      const callSyncBadge = document.getElementById("callSyncBadge");
+      callSyncBadge.textContent = d.callSyncEnabled ? "SYNC ON" : "SYNC OFF";
+      callSyncBadge.className = "badge " + (d.callSyncEnabled ? "badge-ok" : "badge-warn");
+
+      const sirenBadge = document.getElementById("sirenBadge");
+      sirenBadge.textContent = d.sirenActive ? "RINGING" : "IDLE";
+      sirenBadge.className = "badge " + (d.sirenActive ? "badge-err" : "badge-ok");
+
+      const meshBadge = document.getElementById("meshBadge");
+      if (d.meshAdvertising) {
+        meshBadge.textContent = `SOS: ${d.activeSosType || "ACTIVE"}`;
+        meshBadge.className = "badge badge-err";
+      } else if (d.meshScanning) {
+        meshBadge.textContent = "SCANNING RADAR";
+        meshBadge.className = "badge badge-ok";
+      } else {
+        meshBadge.textContent = "STANDBY";
+        meshBadge.className = "badge badge-warn";
+      }
+
+      const gpsEl = document.getElementById("gpsLine");
+      if (d.latitude != null && d.longitude != null) {
+        gpsEl.innerHTML = `📍 GPS: ${Number(d.latitude).toFixed(5)}, ${Number(d.longitude).toFixed(5)} • <a style="color:var(--secondary)" target="_blank" href="https://maps.google.com/?q=${d.latitude},${d.longitude}">Open Map</a>`;
+      } else {
+        gpsEl.textContent = "📍 GPS: Searching coordinates...";
+      }
+
+      const devSmsBox = document.getElementById("deviceSmsList");
+      if (d.deviceSms && d.deviceSms.length) {
+        devSmsBox.innerHTML = d.deviceSms.map(m => {
+          const dir = m.isSent ? '<span style="color:var(--secondary)">[SENT]</span>' : '<span style="color:var(--primary)">[INBOX]</span>';
+          const num = escapeHtml(m.address);
+          return `<div class="list-item"><div>${dir} <b>${num}</b><br>${escapeHtml(m.body)}</div><button class="btn-ghost btn-mini" onclick="fillReplyNumber('${num.replace(/'/g, "")}')">Reply</button></div>`;
+        }).join("");
+      } else {
+        devSmsBox.textContent = d.fullSmsSyncEnabled
+          ? "No SMS messages found."
+          : 'ফোনের Remote ট্যাবে "SMS ইনবক্স সিঙ্ক" চালু করুন।';
+      }
+
+      const smsBox = document.getElementById("smsList");
+      if (d.smsHistory && d.smsHistory.length) {
+        smsBox.innerHTML = d.smsHistory.map(s =>
+          `<div class="list-item"><div><b style="color:var(--warning)">[${escapeHtml(s.type)}]</b> ${escapeHtml(s.sender)}: ${escapeHtml(s.message)}</div></div>`
+        ).join("");
+      } else {
+        smsBox.textContent = "No emergency SMS signals yet.";
+      }
+
+      const callBox = document.getElementById("callLogList");
+      if (d.callLogs && d.callLogs.length) {
+        callBox.innerHTML = d.callLogs.map(c => {
+          const num = escapeHtml(c.number);
+          const label = c.name ? `${escapeHtml(c.name)} (${num})` : num;
+          const color = c.callType === "MISSED" ? "var(--danger)" : (c.callType === "OUTGOING" ? "var(--secondary)" : "var(--primary)");
+          return `<div class="list-item"><div><b style="color:${color}">[${escapeHtml(c.callType)}]</b> ${label}<br><span style="color:var(--muted)">Duration: ${c.durationSec}s</span></div><div style="display:flex;gap:4px;"><button class="btn-ghost btn-mini" onclick="fillReplyNumber('${num.replace(/'/g, "")}');placePhoneCall()">📞</button><button class="btn-ghost btn-mini" onclick="fillReplyNumber('${num.replace(/'/g, "")}')">✉️</button></div></div>`;
+        }).join("");
+      } else {
+        callBox.textContent = d.callSyncEnabled
+          ? "No recent calls found."
+          : 'ফোনের Remote ট্যাবে "কল হিস্ট্রি সিঙ্ক" চালু করুন।';
+      }
+
+      const beaconBox = document.getElementById("beaconList");
+      if (d.beacons && d.beacons.length) {
+        beaconBox.innerHTML = d.beacons.map(b =>
+          `<div class="list-item"><div><b style="color:var(--danger)">[${escapeHtml(b.type)}]</b> ${escapeHtml(b.nodeId)} (~${Number(b.distanceMeters).toFixed(1)}m) — ${escapeHtml(b.message)}</div></div>`
+        ).join("");
+      } else {
+        beaconBox.textContent = "No nearby SOS beacons detected.";
+      }
+
+      const logBox = document.getElementById("logList");
+      if (d.logs && d.logs.length) {
+        logBox.innerHTML = d.logs.map(l => `<div class="list-item"><div>${escapeHtml(l)}</div></div>`).join("");
+      } else {
+        logBox.textContent = "No recent logs.";
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+  </script>
+</body>
+</html>

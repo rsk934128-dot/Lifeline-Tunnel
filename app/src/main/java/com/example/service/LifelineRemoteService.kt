@@ -1,0 +1,736 @@
+package com.example.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.telephony.TelephonyManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.example.MainActivity
+import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Embedded HTTP Web Control Portal server running in a Foreground Service.
+ * Allows paired web browsers (LAN / Hotspot / Tunnel) to view live telemetry,
+ * consented MediaProjection screen frames, and remotely control Lifeline Tunnel
+ * features even after the app UI is minimized or closed.
+ */
+class LifelineRemoteService : Service() {
+
+    companion object {
+        private const val TAG = "LifelineRemoteService"
+        const val ACTION_START = "com.example.remote.START"
+        const val ACTION_STOP = "com.example.remote.STOP"
+        const val ACTION_STOP_SIREN = "com.example.remote.STOP_SIREN"
+
+        private const val CHANNEL_ID = "lifeline_remote_portal_channel"
+        private const val NOTIFICATION_ID = 2003
+
+        fun start(context: Context) {
+            val intent = Intent(context, LifelineRemoteService::class.java).apply {
+                action = ACTION_START
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error starting LifelineRemoteService", e)
+            }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, LifelineRemoteService::class.java).apply {
+                action = ACTION_STOP
+            }
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error stopping LifelineRemoteService: ${e.message}")
+            }
+        }
+
+        fun stopSiren(context: Context) {
+            val intent = Intent(context, LifelineRemoteService::class.java).apply {
+                action = ACTION_STOP_SIREN
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var serverSocket: ServerSocket? = null
+    private var acceptJob: Job? = null
+    private var cachedHtml: ByteArray? = null
+    private var activeRingtone: Ringtone? = null
+    private var phoneStateReceiver: BroadcastReceiver? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopLocatorSiren()
+                stopServer()
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } catch (_: Exception) {}
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_SIREN -> {
+                stopLocatorSiren()
+                return START_STICKY
+            }
+            ACTION_START, null -> {
+                startWebPortal()
+                return START_STICKY
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "App UI removed from recents; LifelineRemoteService stays active.")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun startWebPortal() {
+        val url = RemoteControlState.refreshLocalIpUrl(RemoteControlState.DEFAULT_PORT)
+        val pin = RemoteControlState.pairingPin.value
+        val notification = buildNotification(url, pin)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "startForeground non-fatal: ${e.message}")
+        }
+
+        registerPhoneStateReceiver()
+        if (RemoteControlState.isFullSmsSyncEnabled.value) {
+            RemoteDeviceBridge.syncDeviceSmsInbox(applicationContext)
+        }
+        if (RemoteControlState.isCallSyncEnabled.value) {
+            RemoteDeviceBridge.syncRecentCallLog(applicationContext)
+        }
+
+        if (serverSocket != null && serverSocket?.isClosed == false) {
+            RemoteControlState.setWebServerRunning(true)
+            return
+        }
+
+        acceptJob?.cancel()
+        acceptJob = serviceScope.launch {
+            try {
+                val socket = ServerSocket(RemoteControlState.DEFAULT_PORT).apply {
+                    reuseAddress = true
+                }
+                serverSocket = socket
+                RemoteControlState.setWebServerRunning(true)
+                RemoteControlState.recordActivity("Web Portal started at $url")
+                Log.i(TAG, "Remote Web Portal listening on $url")
+
+                while (isActive && !socket.isClosed) {
+                    val client = try {
+                        socket.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    launch {
+                        handleClient(client)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Web Portal ServerSocket error", e)
+                RemoteControlState.setWebServerRunning(false)
+            }
+        }
+    }
+
+    private fun stopServer() {
+        unregisterPhoneStateReceiver()
+        RemoteControlState.clearWebClients()
+        RemoteControlState.setWebServerRunning(false)
+        acceptJob?.cancel()
+        acceptJob = null
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {}
+        serverSocket = null
+    }
+
+    private fun registerPhoneStateReceiver() {
+        if (phoneStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+                if (!RemoteControlState.isCallSyncEnabled.value) return
+                val rawState = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
+                @Suppress("DEPRECATION")
+                val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+                val mappedState = when (rawState) {
+                    TelephonyManager.EXTRA_STATE_RINGING -> "RINGING"
+                    TelephonyManager.EXTRA_STATE_OFFHOOK -> "ACTIVE"
+                    else -> "IDLE"
+                }
+                RemoteControlState.updateLiveCallState(mappedState, number)
+                if (mappedState == "IDLE") {
+                    RemoteDeviceBridge.syncRecentCallLog(applicationContext)
+                }
+            }
+        }
+        try {
+            val filter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+            phoneStateReceiver = receiver
+        } catch (e: Exception) {
+            Log.w(TAG, "registerPhoneStateReceiver non-fatal: ${e.message}")
+        }
+    }
+
+    private fun unregisterPhoneStateReceiver() {
+        phoneStateReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: Exception) {}
+        }
+        phoneStateReceiver = null
+    }
+
+    private fun handleClient(socket: Socket) {
+        try {
+            socket.soTimeout = 5000
+            val input = socket.getInputStream()
+            val reader = BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8))
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+
+            val method = parts[0].uppercase()
+            val rawTarget = parts[1]
+            val path = rawTarget.substringBefore("?")
+            val query = rawTarget.substringAfter("?", "")
+
+            val headers = mutableMapOf<String, String>()
+            var line: String?
+            while (reader.readLine().also { line = it } != null && line!!.isNotEmpty()) {
+                val idx = line!!.indexOf(':')
+                if (idx > 0) {
+                    headers[line!!.substring(0, idx).trim().lowercase()] = line!!.substring(idx + 1).trim()
+                }
+            }
+
+            if (method == "OPTIONS") {
+                sendResponse(socket.getOutputStream(), 204, "text/plain", ByteArray(0))
+                return
+            }
+
+            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 65536) ?: 0
+            val bodyString = if (contentLength > 0) {
+                val buf = CharArray(contentLength)
+                var readTotal = 0
+                while (readTotal < contentLength) {
+                    val n = reader.read(buf, readTotal, contentLength - readTotal)
+                    if (n <= 0) break
+                    readTotal += n
+                }
+                String(buf, 0, readTotal)
+            } else ""
+
+            val out = socket.getOutputStream()
+
+            if (method == "GET" && (path == "/" || path == "/index.html")) {
+                val htmlBytes = loadPortalHtml()
+                sendResponse(out, 200, "text/html; charset=utf-8", htmlBytes)
+                return
+            }
+
+            // Authenticate API routes using 6-digit Pairing PIN
+            val providedPin = headers["x-lifeline-pin"] ?: extractQueryParam(query, "pin")
+            if (providedPin != RemoteControlState.pairingPin.value) {
+                val errJson = JSONObject().apply {
+                    put("error", "INVALID_PIN")
+                    put("message", "Invalid or missing 6-digit Pairing PIN")
+                }.toString().toByteArray(StandardCharsets.UTF_8)
+                sendResponse(out, 401, "application/json; charset=utf-8", errJson)
+                return
+            }
+
+            RemoteControlState.recordWebClient(socket.inetAddress?.hostAddress)
+
+            when {
+                method == "GET" && path == "/api/status" -> {
+                    val json = buildStatusJson().toByteArray(StandardCharsets.UTF_8)
+                    sendResponse(out, 200, "application/json; charset=utf-8", json)
+                }
+                method == "GET" && path == "/api/screen.jpg" -> {
+                    val frame = RemoteControlState.latestScreenFrame.get()
+                    if (RemoteControlState.isScreenSharingActive.value && frame != null) {
+                        sendResponse(out, 200, "image/jpeg", frame)
+                    } else {
+                        sendResponse(out, 204, "text/plain", ByteArray(0))
+                    }
+                }
+                method == "GET" && path == "/api/camera.jpg" -> {
+                    val frame = RemoteControlState.latestCameraFrame.get()
+                    if (RemoteControlState.isCameraStreamingToWeb.value && frame != null) {
+                        sendResponse(out, 200, "image/jpeg", frame)
+                    } else {
+                        sendResponse(out, 204, "text/plain", ByteArray(0))
+                    }
+                }
+                method == "POST" && path == "/api/command" -> {
+                    val resp = executeRemoteCommand(bodyString)
+                    sendResponse(out, 200, "application/json; charset=utf-8", resp.toByteArray(StandardCharsets.UTF_8))
+                }
+                else -> {
+                    val notFound = """{"error":"NOT_FOUND"}""".toByteArray(StandardCharsets.UTF_8)
+                    sendResponse(out, 404, "application/json; charset=utf-8", notFound)
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun executeRemoteCommand(bodyJson: String): String {
+        return try {
+            val json = if (bodyJson.isBlank()) JSONObject() else JSONObject(bodyJson)
+            val action = json.optString("action", "").uppercase()
+            val param = json.optString("param", "")
+            val message = json.optString("message", "")
+            val extra = json.optString("extra", "")
+
+            val mesh = BluetoothMeshManager.getInstance(applicationContext)
+            var resultMsg = "Executed $action"
+
+            when (action) {
+                "START_MESH_SOS" -> {
+                    val type = param.ifBlank { "DISTRESS" }
+                    val msg = message.ifBlank { "REMOTE SOS TRIGGERED FROM WEB CONSOLE" }
+                    val started = mesh.startBroadcastingSos(type, msg, RemoteControlState.latestTelemetry.get().latitude, RemoteControlState.latestTelemetry.get().longitude)
+                    LifelineMeshService.syncState(applicationContext)
+                    resultMsg = if (started) "Mesh SOS started ($type)" else "Mesh SOS broadcast fallback/permission check"
+                }
+                "STOP_MESH_SOS" -> {
+                    mesh.stopBroadcastingSos()
+                    LifelineMeshService.syncState(applicationContext)
+                    resultMsg = "Mesh SOS broadcast stopped"
+                }
+                "START_MESH_SCAN" -> {
+                    mesh.startScanning()
+                    LifelineMeshService.syncState(applicationContext)
+                    resultMsg = "Mesh Radar scanner started"
+                }
+                "STOP_MESH_SCAN" -> {
+                    mesh.stopScanning()
+                    LifelineMeshService.syncState(applicationContext)
+                    resultMsg = "Mesh Radar scanner stopped"
+                }
+                "TOGGLE_RELAY" -> {
+                    val next = !mesh.isMeshRelayEnabled.value
+                    mesh.setMeshRelayEnabled(next)
+                    LifelineMeshService.syncState(applicationContext)
+                    resultMsg = "Mesh auto-relay ${if (next) "enabled" else "disabled"}"
+                }
+                "SEND_GSM_SMS" -> {
+                    val phone = param.trim()
+                    val sosType = extra.ifBlank { "REMOTE SOS" }
+                    val note = message.ifBlank { "Emergency alert triggered remotely via Lifeline Web Console." }
+                    val coords = RemoteControlState.latestTelemetry.get().let {
+                        if (it.latitude != null && it.longitude != null) "${it.latitude}, ${it.longitude}" else null
+                    }
+                    val ok = SmsTunnelManager.sendDistressSms(applicationContext, phone, sosType, note, coords)
+                    resultMsg = if (ok) "GSM SMS sent to $phone" else (SmsTunnelManager.lastSentStatus.value ?: "SMS send failed")
+                }
+                "TRIGGER_FIND_SIREN" -> {
+                    startLocatorSiren()
+                    RemoteControlState.setRemoteBannerMessage(message.ifBlank { "🚨 Remote Emergency Siren Triggered from Web Portal!" })
+                    resultMsg = "Device siren & vibration started"
+                }
+                "STOP_FIND_SIREN" -> {
+                    stopLocatorSiren()
+                    RemoteControlState.setRemoteBannerMessage(null)
+                    resultMsg = "Device siren silenced"
+                }
+                "SHOW_REMOTE_MESSAGE" -> {
+                    if (message.isNotBlank()) {
+                        RemoteControlState.setRemoteBannerMessage("💬 Web Console: $message")
+                        resultMsg = "Banner message displayed on device"
+                    }
+                }
+                "CLEAR_REMOTE_MESSAGE" -> {
+                    RemoteControlState.setRemoteBannerMessage(null)
+                    resultMsg = "Remote banner cleared"
+                }
+                "DISCONNECT_VPN" -> {
+                    LifelineVpnService.stop(applicationContext)
+                    resultMsg = "VPN disconnect signal dispatched"
+                }
+                "STOP_SCREEN_SHARE" -> {
+                    LifelineScreenShareService.stop(applicationContext)
+                    resultMsg = "Screen sharing stopped"
+                }
+                "SWITCH_TAB" -> {
+                    if (param.isNotBlank()) {
+                        RemoteControlState.emitTabSwitch(param)
+                        resultMsg = "Switched app view to $param"
+                    }
+                }
+                "TOGGLE_KILL_SWITCH" -> {
+                    resultMsg = "Kill Switch toggle dispatched"
+                }
+                "SWITCH_CAMERA_LENS" -> {
+                    val nextBack = when (param.lowercase()) {
+                        "back" -> true
+                        "front" -> false
+                        else -> !RemoteControlState.remoteCameraFacingBack.value
+                    }
+                    RemoteControlState.setCameraFacingBack(nextBack)
+                    resultMsg = "Camera lens switched to ${if (nextBack) "BACK" else "FRONT"}"
+                }
+                "TOGGLE_CAMERA_TORCH" -> {
+                    val nextTorch = when (param.lowercase()) {
+                        "on" -> true
+                        "off" -> false
+                        else -> !RemoteControlState.remoteCameraTorch.value
+                    }
+                    RemoteControlState.setCameraTorch(nextTorch)
+                    resultMsg = "Camera flashlight ${if (nextTorch) "ON" else "OFF"}"
+                }
+                "STOP_CAMERA_STREAM" -> {
+                    RemoteControlState.setCameraStreamingToWeb(false)
+                    resultMsg = "Live camera stream stopped"
+                }
+                "SEND_NORMAL_SMS" -> {
+                    val (_, msg) = RemoteDeviceBridge.sendStandardSms(applicationContext, param, message)
+                    resultMsg = msg
+                }
+                "REFRESH_SMS_AND_CALLS" -> {
+                    RemoteDeviceBridge.syncDeviceSmsInbox(applicationContext)
+                    RemoteDeviceBridge.syncRecentCallLog(applicationContext)
+                    resultMsg = "SMS inbox & Call logs refreshed"
+                }
+                "PLACE_PHONE_CALL" -> {
+                    val (_, msg) = RemoteDeviceBridge.initiatePhoneCall(applicationContext, param)
+                    resultMsg = msg
+                }
+                "TRIGGER_CALL_SIGNAL" -> {
+                    val caller = param.ifBlank { "WEB CONSOLE" }
+                    val msg = message.ifBlank { "Incoming Remote Lifeline Voice/Alert Signal" }
+                    SmsTunnelManager.simulateIncomingDistressSignal(
+                        applicationContext,
+                        caller,
+                        extra.ifBlank { "REMOTE CALL ALERT" },
+                        msg
+                    )
+                    resultMsg = "Lifeline call alert triggered on device"
+                }
+                else -> {
+                    resultMsg = "Dispatched $action"
+                }
+            }
+
+            RemoteControlState.emitCommand(RemoteCommandEvent(action, param, message, extra))
+            RemoteControlState.recordActivity("$action • $resultMsg")
+
+            JSONObject().apply {
+                put("ok", true)
+                put("message", resultMsg)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("message", e.localizedMessage ?: "Command failed")
+            }.toString()
+        }
+    }
+
+    private fun buildStatusJson(): String {
+        val mesh = BluetoothMeshManager.getInstance(applicationContext)
+        val telemetry = RemoteControlState.latestTelemetry.get()
+
+        val beaconsJson = JSONArray()
+        mesh.discoveredBeacons.value.take(10).forEach { b ->
+            beaconsJson.put(JSONObject().apply {
+                put("nodeId", b.nodeId)
+                put("type", b.emergencyType)
+                put("message", b.message)
+                put("distanceMeters", b.distanceMeters.toDouble())
+                put("rssi", b.rssi)
+            })
+        }
+
+        val smsJson = JSONArray()
+        SmsTunnelManager.incomingSignalsHistory.value.take(10).forEach { s ->
+            smsJson.put(JSONObject().apply {
+                put("sender", s.senderNumber)
+                put("type", s.sosType)
+                put("message", s.message)
+                put("coords", s.locationCoords ?: "")
+            })
+        }
+
+        val logsJson = JSONArray()
+        telemetry.recentLogs.take(15).forEach { logsJson.put(it) }
+
+        val deviceSmsJson = JSONArray()
+        RemoteControlState.recentDeviceSms.value.take(25).forEach { entry ->
+            deviceSmsJson.put(JSONObject().apply {
+                put("id", entry.id)
+                put("address", entry.address)
+                put("body", entry.body)
+                put("timestamp", entry.timestamp)
+                put("isSent", entry.isSent)
+            })
+        }
+
+        val callLogsJson = JSONArray()
+        RemoteControlState.recentDeviceCalls.value.take(20).forEach { call ->
+            callLogsJson.put(JSONObject().apply {
+                put("number", call.number)
+                put("name", call.name ?: "")
+                put("callType", call.callType)
+                put("durationSec", call.durationSec)
+                put("timestamp", call.timestamp)
+            })
+        }
+
+        return JSONObject().apply {
+            put("nodeId", mesh.myNodeId)
+            put("deviceName", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}")
+            put("connectedViewers", RemoteControlState.connectedWebClients.value.size)
+            put("serverUrl", RemoteControlState.serverUrl.value)
+            put("vpnActive", LifelineVpnService.isVpnActive.value)
+            put("vpnServer", LifelineVpnService.activeServerName.value)
+            put("protocol", telemetry.protocol)
+            put("internetWorking", telemetry.isInternetWorking)
+            put("internetPing", telemetry.internetPing ?: JSONObject.NULL)
+            put("downloadSpeed", telemetry.downloadSpeed)
+            put("uploadSpeed", telemetry.uploadSpeed)
+            put("killSwitch", telemetry.killSwitchEnabled)
+            put("meshAdvertising", mesh.isAdvertisingActive.value)
+            put("meshScanning", mesh.isScanningActive.value)
+            put("meshRelay", mesh.isMeshRelayEnabled.value)
+            put("activeSosType", mesh.activeSosType.value ?: "")
+            put("screenSharingActive", RemoteControlState.isScreenSharingActive.value)
+            put("cameraStreaming", RemoteControlState.isCameraStreamingToWeb.value)
+            put("cameraBack", RemoteControlState.remoteCameraFacingBack.value)
+            put("cameraTorch", RemoteControlState.remoteCameraTorch.value)
+            put("fullSmsSyncEnabled", RemoteControlState.isFullSmsSyncEnabled.value)
+            put("callSyncEnabled", RemoteControlState.isCallSyncEnabled.value)
+            put("liveCallState", RemoteControlState.liveCallState.value)
+            put("liveCallNumber", RemoteControlState.liveCallNumber.value ?: "")
+            put("sirenActive", RemoteControlState.isRemoteSirenActive.value)
+            put("remoteBanner", RemoteControlState.remoteBannerMessage.value ?: "")
+            put("backgroundGuardActive", LifelineMeshService.isBackgroundServiceRunning.value)
+            put("latitude", telemetry.latitude ?: JSONObject.NULL)
+            put("longitude", telemetry.longitude ?: JSONObject.NULL)
+            put("beacons", beaconsJson)
+            put("smsHistory", smsJson)
+            put("deviceSms", deviceSmsJson)
+            put("callLogs", callLogsJson)
+            put("logs", logsJson)
+        }.toString()
+    }
+
+    private fun startLocatorSiren() {
+        try {
+            RemoteControlState.setRemoteSirenActive(true)
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            activeRingtone?.stop()
+            activeRingtone = RingtoneManager.getRingtone(applicationContext, uri)?.apply {
+                play()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(
+                    VibrationEffect.createWaveform(longArrayOf(0, 600, 300, 600, 300), 0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                @Suppress("DEPRECATION")
+                v?.vibrate(longArrayOf(0, 600, 300, 600, 300), 0)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "startLocatorSiren non-fatal: ${e.message}")
+        }
+    }
+
+    private fun stopLocatorSiren() {
+        RemoteControlState.setRemoteSirenActive(false)
+        try {
+            activeRingtone?.stop()
+            activeRingtone = null
+        } catch (_: Exception) {}
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.cancel()
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                v?.cancel()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun loadPortalHtml(): ByteArray {
+        cachedHtml?.let { return it }
+        return try {
+            val bytes = assets.open("remote_console.html").use { it.readBytes() }
+            cachedHtml = bytes
+            bytes
+        } catch (e: Exception) {
+            "<html><body style='background:#0A0E17;color:#00FF9C;font-family:monospace;padding:24px'><h2>Lifeline Tunnel Remote Console</h2><p>Asset loading error: ${e.message}</p></body></html>"
+                .toByteArray(StandardCharsets.UTF_8)
+        }
+    }
+
+    private fun extractQueryParam(query: String, key: String): String? {
+        if (query.isBlank()) return null
+        return query.split("&").mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                if (k == key) v else null
+            } else null
+        }.firstOrNull()
+    }
+
+    private fun sendResponse(out: OutputStream, status: Int, contentType: String, body: ByteArray) {
+        val statusText = when (status) {
+            200 -> "OK"
+            204 -> "No Content"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            else -> "Error"
+        }
+        val header = buildString {
+            append("HTTP/1.1 $status $statusText\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("Cache-Control: no-store, no-cache\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, X-Lifeline-Pin\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.US_ASCII)
+        out.write(header)
+        if (body.isNotEmpty()) {
+            out.write(body)
+        }
+        out.flush()
+    }
+
+    override fun onDestroy() {
+        stopLocatorSiren()
+        stopServer()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Lifeline Web Control Portal",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Runs the local web console for remote control & screen viewing"
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(url: String, pin: String): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            this,
+            401,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopIntent = Intent(this, LifelineRemoteService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
+            this,
+            402,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("🌐 Web Remote Portal Active")
+            .setContentText("$url • PIN: $pin")
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(contentPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop Portal", stopPending)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+    }
+}

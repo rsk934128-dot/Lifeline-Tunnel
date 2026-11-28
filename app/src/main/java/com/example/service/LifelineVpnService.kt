@@ -50,6 +50,9 @@ class LifelineVpnService : VpnService() {
         private val _isVpnActive = MutableStateFlow(false)
         val isVpnActive = _isVpnActive.asStateFlow()
 
+        private val _activeServerName = MutableStateFlow("Global Gateway")
+        val activeServerName = _activeServerName.asStateFlow()
+
         fun start(context: Context, serverName: String = "Global Gateway", serverIp: String? = null) {
             val intent = Intent(context, LifelineVpnService::class.java).apply {
                 action = ACTION_CONNECT
@@ -90,18 +93,25 @@ class LifelineVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        val serverName = intent?.getStringExtra(EXTRA_SERVER_NAME) ?: "Global Gateway"
+        val serverName = intent?.getStringExtra(EXTRA_SERVER_NAME) ?: _activeServerName.value
         val serverIp = intent?.getStringExtra(EXTRA_SERVER_IP)
 
         when (action) {
-            ACTION_CONNECT -> establishVpn(serverName, serverIp)
             ACTION_DISCONNECT -> terminateVpn()
+            ACTION_CONNECT, null -> establishVpn(serverName, serverIp)
             else -> establishVpn(serverName, serverIp)
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep VPN service running seamlessly even when user swipes the app away from Recents
+        Log.i(TAG, "App UI removed from recents; LifelineVpnService stays active in background.")
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun establishVpn(serverName: String, serverIp: String?) {
+        _activeServerName.value = serverName
         if (vpnInterface != null) {
             _isVpnActive.value = true
             return
@@ -235,11 +245,22 @@ class LifelineVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val disconnectIntent = Intent(this, LifelineVpnService::class.java).apply {
+            action = ACTION_DISCONNECT
+        }
+        val disconnectPendingIntent = PendingIntent.getService(
+            this,
+            101,
+            disconnectIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("🔑 Lifeline VPN Connected • $serverName")
-            .setContentText("Internet Active & Verified • Chabi (Key) logo active")
+            .setContentTitle("🔑 Lifeline VPN Active • $serverName")
+            .setContentText("Background Service Running • Internet Verified")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", disconnectPendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
