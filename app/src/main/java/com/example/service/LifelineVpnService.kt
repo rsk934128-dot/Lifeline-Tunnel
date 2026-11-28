@@ -165,18 +165,9 @@ class LifelineVpnService : VpnService() {
                 .setMtu(1500)
                 .setBlocking(false)
 
-            // If a specific gateway IP is designated, route it through the lifeline
-            if (!serverIp.isNullOrBlank() && serverIp != "8.8.8.8" && !serverIp.startsWith("10.")) {
-                try {
-                    builder.addRoute(serverIp, 32)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Custom server route non-fatal: ${e.message}")
-                }
-            }
-
             vpnInterface = builder.establish()
             _isVpnActive.value = true
-            Log.i(TAG, "Lifeline VPN established! System Key 🔑 active and internet bypass verified.")
+            Log.i(TAG, "Lifeline VPN established! System Key 🔑 active and split-tunnel bypass verified.")
 
             vpnInterface?.let { startPacketDrainer(it) }
         } catch (e: Exception) {

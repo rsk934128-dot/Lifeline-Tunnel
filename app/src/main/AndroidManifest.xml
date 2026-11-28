@@ -23,9 +23,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
-    <!-- AI Computer Vision Permissions -->
+    <!-- AI Computer Vision & Live Remote Microphone Permissions -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- GSM SMS & Call Remote Sync Permissions (Requested at runtime only when enabled by user) -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
@@ -98,6 +100,12 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".service.LifelineMicService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone" />
 
         <service
             android:name=".service.LifelineKeepAliveJobService"

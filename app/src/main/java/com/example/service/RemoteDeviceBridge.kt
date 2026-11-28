@@ -60,7 +60,7 @@ object RemoteDeviceBridge {
                             rawBitmap
                         }
 
-                        val maxWidth = 480
+                        val maxWidth = 640
                         val scaled = if (rotated.width > maxWidth) {
                             val newHeight = ((rotated.height.toFloat() / rotated.width.toFloat()) * maxWidth)
                                 .toInt()
@@ -73,9 +73,10 @@ object RemoteDeviceBridge {
                         }
 
                         val baos = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 58, baos)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 65, baos)
                         scaled.recycle()
                         RemoteControlState.latestCameraFrame.set(baos.toByteArray())
+                        RemoteControlState.cameraFrameSeq.incrementAndGet()
                     } catch (e: Exception) {
                         Log.w(TAG, "Camera frame encode non-fatal: ${e.message}")
                     } finally {

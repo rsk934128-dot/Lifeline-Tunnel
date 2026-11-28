@@ -59,6 +59,7 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.AiState
 import com.example.ui.viewmodel.ConnectionState
 import com.example.ui.viewmodel.LifelineViewModel
+import com.example.ui.viewmodel.SniDiagnosticResult
 import com.example.service.IncomingSmsDistressSignal
 import com.example.service.LifelineRemoteService
 import com.example.service.RemoteControlState
@@ -102,6 +103,9 @@ fun MainDashboard(viewModel: LifelineViewModel) {
     val isTrafficBlocked by viewModel.isTrafficBlockedByKillSwitch.collectAsStateWithLifecycle()
     val isInternetWorking by viewModel.isInternetWorking.collectAsStateWithLifecycle()
     val internetPing by viewModel.internetPing.collectAsStateWithLifecycle()
+    val connectivityDiagnosis by viewModel.connectivityDiagnosis.collectAsStateWithLifecycle()
+    val isRunningSniDiagnostic by viewModel.isRunningSniDiagnostic.collectAsStateWithLifecycle()
+    val sniDiagnosticResult by viewModel.sniDiagnosticResult.collectAsStateWithLifecycle()
     
     val downloadSpeed by viewModel.downloadSpeed.collectAsStateWithLifecycle()
     val uploadSpeed by viewModel.uploadSpeed.collectAsStateWithLifecycle()
@@ -221,10 +225,11 @@ fun MainDashboard(viewModel: LifelineViewModel) {
         }
     }
 
-    // Dialog state controllers
+    // Dialog & Admin panel state controllers
     var showAddServerDialog by remember { mutableStateOf(false) }
     var showAddPayloadDialog by remember { mutableStateOf(false) }
     var showAddContactDialog by remember { mutableStateOf(false) }
+    var showAdminPanel by remember { mutableStateOf(false) }
 
     // Android VpnService permission launcher (requests system VPN dialog to show status bar Key 🔑)
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -303,8 +308,11 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                     val isSelected = activeTab == tabKey
                     val tagSuffix = if (shortLabel == "Vision") "ai_vision" else shortLabel.lowercase()
                     NavigationBarItem(
-                        selected = isSelected,
-                        onClick = { activeTab = tabKey },
+                        selected = !showAdminPanel && isSelected,
+                        onClick = {
+                            showAdminPanel = false
+                            activeTab = tabKey
+                        },
                         icon = {
                             Icon(
                                 imageVector = icon,
@@ -489,6 +497,40 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (zeroKnowledge) CyberPrimary else CyberTextSecondary,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = if (showAdminPanel) CyberTertiary.copy(alpha = 0.28f) else CyberTertiary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showAdminPanel) CyberTertiary else CyberTertiary.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .clickable { showAdminPanel = !showAdminPanel }
+                            .testTag("header_admin_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AdminPanelSettings,
+                                contentDescription = "Admin Panel",
+                                tint = CyberTertiary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "ADMIN",
+                                style = TextStyle(
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = CyberTertiary,
                                     fontFamily = FontFamily.Monospace
                                 )
                             )
@@ -1467,9 +1509,16 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                         PayloadRulesView(
                             payloads = payloads,
                             selectedPayload = selectedPayload,
+                            connectivityDiagnosis = connectivityDiagnosis,
+                            isRunningSniDiagnostic = isRunningSniDiagnostic,
+                            sniDiagnosticResult = sniDiagnosticResult,
                             onPayloadSelect = { viewModel.setPayload(it) },
                             onAddPayloadClick = { showAddPayloadDialog = true },
-                            onDeletePayload = { viewModel.deletePayload(it) }
+                            onDeletePayload = { viewModel.deletePayload(it) },
+                            onRunSniTest = { host, proxyHost, proxyPort ->
+                                viewModel.testSniAndProxyDiagnostic(host, proxyHost, proxyPort)
+                            },
+                            onRecheckInternet = { viewModel.verifyInternetConnectivity() }
                         )
                     }
                     "🛡️ Trust" -> Box(
@@ -1638,6 +1687,25 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                         }
                     }
                 }
+            }
+
+            AnimatedVisibility(
+                visible = showAdminPanel,
+                enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 16 }),
+                exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 16 }),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                AdminPanelScreen(
+                    viewModel = viewModel,
+                    onToggleConnect = onToggleConnect,
+                    onNavigateTab = { targetTab ->
+                        showAdminPanel = false
+                        activeTab = targetTab
+                    },
+                    onClose = { showAdminPanel = false }
+                )
             }
 
     // --- GSM SMS DISTRESS SIGNAL FULL-SCREEN ALARM MODAL ---
@@ -2302,14 +2370,154 @@ fun TunnelView(
 fun PayloadRulesView(
     payloads: List<PayloadConfigEntity>,
     selectedPayload: PayloadConfigEntity?,
+    connectivityDiagnosis: String,
+    isRunningSniDiagnostic: Boolean,
+    sniDiagnosticResult: SniDiagnosticResult?,
     onPayloadSelect: (PayloadConfigEntity) -> Unit,
     onAddPayloadClick: () -> Unit,
-    onDeletePayload: (PayloadConfigEntity) -> Unit
+    onDeletePayload: (PayloadConfigEntity) -> Unit,
+    onRunSniTest: (String, String, Int) -> Unit,
+    onRecheckInternet: () -> Unit
 ) {
+    var testSniInput by remember(selectedPayload?.sniHost) {
+        mutableStateOf(selectedPayload?.sniHost ?: "m.facebook.com")
+    }
+    var testProxyHost by remember { mutableStateOf("") }
+    var testProxyPort by remember { mutableStateOf("8080") }
+
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // SIM / Zero-MB Reality & Live SNI/Proxy Carrier Diagnostic Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = CyberSurface),
+            border = BorderStroke(
+                1.dp,
+                if (connectivityDiagnosis.startsWith("SIM_")) CyberError.copy(alpha = 0.6f) else CyberPrimary.copy(alpha = 0.45f)
+            ),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "📶 SIM ZERO-MB & SNI HOST DIAGNOSTIC",
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            color = CyberPrimary,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    )
+                    TextButton(
+                        onClick = onRecheckInternet,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("recheck_internet_button")
+                    ) {
+                        Text("Check Data", fontSize = 10.sp, color = CyberSecondary)
+                    }
+                }
+
+                Text(
+                    text = "⚠️ সিম কোম্পানি ফ্রি SNI হোস্ট (যেমন m.facebook.com) ব্লক করলে বা সক্রিয় Proxy/VPN সার্ভার না থাকলে এমবি ছাড়া ইন্টারনেট বন্ধ হয়ে যায়। নিচে আপনার সিমের কোন হোস্ট বা প্রক্সি খোলা আছে তা লাইভ টেস্ট করুন:",
+                    style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary, lineHeight = 14.sp)
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = testSniInput,
+                        onValueChange = { testSniInput = it },
+                        label = { Text("SNI Host", fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("sni_diagnostic_host_input"),
+                        textStyle = TextStyle(fontSize = 11.sp, color = CyberTextPrimary, fontFamily = FontFamily.Monospace)
+                    )
+                    OutlinedTextField(
+                        value = testProxyHost,
+                        onValueChange = { testProxyHost = it },
+                        label = { Text("Proxy IP (Optional)", fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sni_diagnostic_proxy_input"),
+                        textStyle = TextStyle(fontSize = 11.sp, color = CyberTextPrimary, fontFamily = FontFamily.Monospace)
+                    )
+                    OutlinedTextField(
+                        value = testProxyPort,
+                        onValueChange = { testProxyPort = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Port", fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .width(68.dp)
+                            .testTag("sni_diagnostic_port_input"),
+                        textStyle = TextStyle(fontSize = 11.sp, color = CyberTextPrimary, fontFamily = FontFamily.Monospace)
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        onRunSniTest(
+                            testSniInput,
+                            testProxyHost,
+                            testProxyPort.toIntOrNull() ?: 8080
+                        )
+                    },
+                    enabled = !isRunningSniDiagnostic && testSniInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = CyberSecondary),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("run_sni_diagnostic_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NetworkCheck,
+                        contentDescription = "Test SIM SNI Host",
+                        tint = CyberBackground
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isRunningSniDiagnostic) "TESTING SIM CARRIER..." else "TEST SIM / SNI BYPASS REACHABILITY",
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                            color = CyberBackground
+                        )
+                    )
+                }
+
+                if (sniDiagnosticResult != null) {
+                    val badgeColor = if (sniDiagnosticResult.isOpen) CyberPrimary else CyberError
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(badgeColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                            .border(1.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = "[${sniDiagnosticResult.transport}] ${sniDiagnosticResult.detail}",
+                            style = TextStyle(
+                                fontSize = 10.sp,
+                                color = badgeColor,
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 14.sp
+                            ),
+                            modifier = Modifier.testTag("sni_diagnostic_result_text")
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

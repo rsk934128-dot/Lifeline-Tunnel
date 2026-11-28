@@ -22,6 +22,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -169,6 +170,7 @@ class LifelineRemoteService : Service() {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var cloudPublisherJob: Job? = null
+    private var cameraSnapshotJob: Job? = null
     private var cloudRelay: LifelineCloudRelay? = null
     private var cachedHtml: ByteArray? = null
     private var activeRingtone: Ringtone? = null
@@ -333,21 +335,32 @@ class LifelineRemoteService : Service() {
         cloudPublisherJob?.cancel()
         cloudPublisherJob = serviceScope.launch {
             var tick = 0
+            var lastSentAudioSeq = 0L
             while (isActive && RemoteControlState.isCloudRelayEnabled.value) {
-                kotlinx.coroutines.delay(450L)
+                kotlinx.coroutines.delay(100L)
                 tick++
                 val relay = cloudRelay ?: continue
                 if (!relay.isConnected()) continue
 
-                val viewerActive = (System.currentTimeMillis() - RemoteControlState.lastCloudViewerPingAt.get()) < 15_000L
+                val viewerActive = (System.currentTimeMillis() - RemoteControlState.lastCloudViewerPingAt.get()) < 20_000L
                 if (!viewerActive) {
-                    if (tick % 32 == 0) {
+                    if (tick % 140 == 0) {
                         relay.publishStatus(buildStatusJson())
                     }
                     continue
                 }
 
-                if (tick % 4 == 0) {
+                if (RemoteControlState.isMicStreamingToWeb.value) {
+                    val newChunks = RemoteControlState.getAudioChunksSince(lastSentAudioSeq)
+                    newChunks.forEach { chunk ->
+                        relay.publishAudio(chunk)
+                        if (chunk.seq > lastSentAudioSeq) lastSentAudioSeq = chunk.seq
+                    }
+                }
+
+                if (tick % 4 != 0) continue
+
+                if ((tick / 4) % 4 == 0) {
                     relay.publishStatus(buildStatusJson())
                 }
 
@@ -379,11 +392,22 @@ class LifelineRemoteService : Service() {
             cloudRelay?.publishStatus(buildStatusJson())
             return
         }
+        if (action == "INTERCOM_AUDIO") {
+            LifelineIntercomPlayer.playPcmBase64(
+                pcmBase64 = json.optString("pcm", ""),
+                sampleRate = json.optInt("sr", 8000),
+                rmsPct = json.optInt("rms", 0),
+                seq = json.optLong("seq", 0L),
+                context = applicationContext
+            )
+            return
+        }
         executeRemoteCommand(json.toString())
         cloudRelay?.publishStatus(buildStatusJson())
     }
 
     private fun stopServer() {
+        LifelineIntercomPlayer.stopImmediately()
         unbindServiceCamera()
         stopBackgroundGpsListener()
         unregisterNetworkCallback()
@@ -513,6 +537,9 @@ class LifelineRemoteService : Service() {
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 RemoteControlState.refreshLocalIpUrl(RemoteControlState.DEFAULT_PORT)
+                if (RemoteControlState.isCloudRelayEnabled.value && cloudRelay?.isConnected() != true) {
+                    cloudRelay?.reconnectNow()
+                }
             }
 
             override fun onLost(network: Network) {
@@ -595,6 +622,34 @@ class LifelineRemoteService : Service() {
         serviceBoundCamera = null
         isServiceCameraBound = false
         cameraLifecycle.moveToStopped()
+    }
+
+    private fun triggerOneShotCameraSnapshot() {
+        cameraSnapshotJob?.cancel()
+        cameraSnapshotJob = serviceScope.launch {
+            val baseSeq = RemoteControlState.cameraFrameSeq.get()
+            RemoteControlState.setCameraStreamingToWeb(true)
+            syncServiceBackgroundCamera()
+
+            var captured: ByteArray? = null
+            for (attempt in 0 until 25) {
+                kotlinx.coroutines.delay(100L)
+                if (RemoteControlState.cameraFrameSeq.get() > baseSeq) {
+                    captured = RemoteControlState.latestCameraFrame.get()
+                    if (captured != null) break
+                }
+            }
+
+            if (captured != null) {
+                cloudRelay?.publishFrame("camera", captured)
+                RemoteControlState.recordActivity("📸 One-shot Remote Camera Snapshot captured")
+                // Keep frame available briefly for LAN HTTP fetch, then auto-release camera if stream wasn't kept running
+                kotlinx.coroutines.delay(1500L)
+            }
+            RemoteControlState.setCameraStreamingToWeb(false)
+            syncServiceBackgroundCamera()
+            cloudRelay?.publishStatus(buildStatusJson())
+        }
     }
 
     private fun registerPhoneStateReceiver() {
@@ -722,6 +777,39 @@ class LifelineRemoteService : Service() {
                         sendResponse(out, 204, "text/plain", ByteArray(0))
                     }
                 }
+                method == "GET" && path == "/api/audio" -> {
+                    val since = extractQueryParam(query, "since")?.toLongOrNull() ?: 0L
+                    val chunks = RemoteControlState.getAudioChunksSince(since)
+                    val chunksArr = JSONArray()
+                    chunks.forEach { c ->
+                        chunksArr.put(JSONObject().apply {
+                            put("seq", c.seq)
+                            put("sr", c.sampleRate)
+                            put("pcm", c.pcmBase64)
+                            put("rms", c.rmsPct)
+                            put("ts", c.ts)
+                        })
+                    }
+                    val audioResp = JSONObject().apply {
+                        put("streaming", RemoteControlState.isMicStreamingToWeb.value)
+                        put("rms", RemoteControlState.micLevelPct.value)
+                        put("statusNote", RemoteControlState.micStatusNote.value)
+                        put("chunks", chunksArr)
+                    }.toString().toByteArray(StandardCharsets.UTF_8)
+                    sendResponse(out, 200, "application/json; charset=utf-8", audioResp)
+                }
+                method == "POST" && path == "/api/intercom" -> {
+                    val json = if (bodyString.isBlank()) JSONObject() else JSONObject(bodyString)
+                    LifelineIntercomPlayer.playPcmBase64(
+                        pcmBase64 = json.optString("pcm", ""),
+                        sampleRate = json.optInt("sr", 8000),
+                        rmsPct = json.optInt("rms", 0),
+                        seq = json.optLong("seq", 0L),
+                        context = applicationContext
+                    )
+                    val okResp = """{"ok":true}""".toByteArray(StandardCharsets.UTF_8)
+                    sendResponse(out, 200, "application/json; charset=utf-8", okResp)
+                }
                 method == "POST" && path == "/api/command" -> {
                     val resp = executeRemoteCommand(bodyString)
                     sendResponse(out, 200, "application/json; charset=utf-8", resp.toByteArray(StandardCharsets.UTF_8))
@@ -809,9 +897,26 @@ class LifelineRemoteService : Service() {
                     RemoteControlState.setRemoteBannerMessage(null)
                     resultMsg = "Remote banner cleared"
                 }
+                "CONNECT_VPN" -> {
+                    val prepared = VpnService.prepare(applicationContext) == null
+                    if (!prepared) {
+                        resultMsg = "VPN consent required on phone once: tap Connect in Tunnel tab on phone"
+                    } else {
+                        val settings = getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+                        val serverName = settings.getString("last_vpn_server_name", "Global Gateway") ?: "Global Gateway"
+                        val serverIp = settings.getString("last_vpn_server_ip", null)
+                        settings.edit().putBoolean("vpn_should_be_active", true).apply()
+                        LifelineVpnService.start(applicationContext, serverName, serverIp)
+                        resultMsg = "VPN tunnel started ($serverName)"
+                    }
+                }
                 "DISCONNECT_VPN" -> {
+                    getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("vpn_should_be_active", false)
+                        .apply()
                     LifelineVpnService.stop(applicationContext)
-                    resultMsg = "VPN disconnect signal dispatched"
+                    resultMsg = "VPN tunnel disconnected"
                 }
                 "STOP_SCREEN_SHARE" -> {
                     LifelineScreenShareService.stop(applicationContext)
@@ -824,7 +929,42 @@ class LifelineRemoteService : Service() {
                     }
                 }
                 "TOGGLE_KILL_SWITCH" -> {
-                    resultMsg = "Kill Switch toggle dispatched"
+                    val nextKs = !RemoteControlState.isKillSwitchEnabled(applicationContext)
+                    RemoteControlState.setKillSwitchEnabled(applicationContext, nextKs)
+                    RemoteControlState.emitCommand(RemoteCommandEvent("SET_KILL_SWITCH", nextKs.toString()))
+                    resultMsg = "Kill Switch ${if (nextKs) "ARMED (Active)" else "DISARMED"}"
+                }
+                "TOGGLE_GLOBAL_KILL_SWITCH" -> {
+                    val nextKs = if (json.has("enabled")) {
+                        json.optBoolean("enabled")
+                    } else {
+                        !RemoteControlState.isKillSwitchEnabled(applicationContext)
+                    }
+                    RemoteControlState.setKillSwitchEnabled(applicationContext, nextKs)
+                    if (nextKs) {
+                        getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean("vpn_should_be_active", false)
+                            .apply()
+                        LifelineVpnService.stop(applicationContext)
+                        RemoteControlState.setRemoteBannerMessage(
+                            message.ifBlank { "🚨 GLOBAL KILL SWITCH ARMED — All VPN tunnels & connections severed!" }
+                        )
+                    } else {
+                        RemoteControlState.setRemoteBannerMessage(null)
+                    }
+                    RemoteControlState.emitCommand(
+                        RemoteCommandEvent(
+                            action = "SET_KILL_SWITCH",
+                            param = nextKs.toString(),
+                            extra = if (nextKs) "sever" else ""
+                        )
+                    )
+                    resultMsg = if (nextKs) {
+                        "Global Kill Switch ARMED — All tunnels & VPN severed"
+                    } else {
+                        "Global Kill Switch DISARMED"
+                    }
                 }
                 "SWITCH_CAMERA_LENS" -> {
                     val nextBack = when (param.lowercase()) {
@@ -847,6 +987,7 @@ class LifelineRemoteService : Service() {
                     resultMsg = "Camera flashlight ${if (nextTorch) "ON" else "OFF"}"
                 }
                 "START_CAMERA_STREAM" -> {
+                    cameraSnapshotJob?.cancel()
                     val camGranted = ContextCompat.checkSelfPermission(
                         applicationContext,
                         Manifest.permission.CAMERA
@@ -861,9 +1002,62 @@ class LifelineRemoteService : Service() {
                     }
                 }
                 "STOP_CAMERA_STREAM" -> {
+                    cameraSnapshotJob?.cancel()
                     RemoteControlState.setCameraStreamingToWeb(false)
                     syncServiceBackgroundCamera()
                     resultMsg = "Live camera stream stopped"
+                }
+                "CAPTURE_CAMERA_SNAPSHOT" -> {
+                    val camGranted = ContextCompat.checkSelfPermission(
+                        applicationContext,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!camGranted) {
+                        resultMsg = "CAMERA permission required on phone (enable Live Camera toggle in Remote tab)"
+                    } else {
+                        val existing = RemoteControlState.latestCameraFrame.get()
+                        if (RemoteControlState.isCameraStreamingToWeb.value && existing != null) {
+                            RemoteControlState.activeCloudFeedMode.set("camera")
+                            cloudRelay?.publishFrame("camera", existing)
+                            resultMsg = "Remote camera snapshot captured"
+                        } else {
+                            RemoteControlState.activeCloudFeedMode.set("camera")
+                            triggerOneShotCameraSnapshot()
+                            resultMsg = "Capturing remote camera snapshot..."
+                        }
+                    }
+                }
+                "START_MIC_STREAM" -> {
+                    val micGranted = ContextCompat.checkSelfPermission(
+                        applicationContext,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!micGranted) {
+                        RemoteControlState.setMicStreamingToWeb(false, "PERMISSION_NEEDED")
+                        resultMsg = "RECORD_AUDIO permission required on phone (enable Live Microphone in Remote tab)"
+                    } else {
+                        val started = LifelineMicService.start(applicationContext)
+                        resultMsg = if (started) {
+                            "Live microphone audio streaming started"
+                        } else {
+                            "Android 14+ requires phone tap: notification sent to phone (or enable Mic switch in Remote tab)"
+                        }
+                    }
+                }
+                "STOP_MIC_STREAM" -> {
+                    LifelineMicService.stop(applicationContext)
+                    resultMsg = "Live microphone stream stopped"
+                }
+                "START_INTERCOM_TALK" -> {
+                    if (RemoteControlState.isIntercomReceiveEnabled.value) {
+                        resultMsg = "Two-way intercom ready: Web voice playing on phone speaker"
+                    } else {
+                        resultMsg = "Incoming intercom speaker is muted on phone (toggle ON in Remote tab)"
+                    }
+                }
+                "STOP_INTERCOM_TALK" -> {
+                    LifelineIntercomPlayer.stopImmediately()
+                    resultMsg = "Intercom talk session ended"
                 }
                 "SEND_NORMAL_SMS" -> {
                     val (_, msg) = RemoteDeviceBridge.sendStandardSms(applicationContext, param, message)
@@ -912,7 +1106,9 @@ class LifelineRemoteService : Service() {
                 }
             }
 
-            RemoteControlState.emitCommand(RemoteCommandEvent(action, param, message, extra))
+            if (action != "TOGGLE_KILL_SWITCH" && action != "TOGGLE_GLOBAL_KILL_SWITCH") {
+                RemoteControlState.emitCommand(RemoteCommandEvent(action, param, message, extra))
+            }
             RemoteControlState.recordActivity("$action • $resultMsg")
 
             JSONObject().apply {
@@ -981,6 +1177,7 @@ class LifelineRemoteService : Service() {
             put("nodeId", mesh.myNodeId)
             put("cloudDeviceId", RemoteControlState.cloudDeviceId.value)
             put("cloudRelayStatus", RemoteControlState.cloudRelayStatus.value)
+            put("cloudRelayLatencyMs", RemoteControlState.cloudRelayLatencyMs.value ?: JSONObject.NULL)
             put("is24x7AlwaysOn", RemoteControlState.isAutoStartPortal(applicationContext))
             put("batteryUnrestricted", RemoteControlState.refreshBatteryOptimizationStatus(applicationContext))
             put("batteryLevel", getBatteryLevelPct())
@@ -997,7 +1194,7 @@ class LifelineRemoteService : Service() {
             put("internetPing", telemetry.internetPing ?: JSONObject.NULL)
             put("downloadSpeed", telemetry.downloadSpeed)
             put("uploadSpeed", telemetry.uploadSpeed)
-            put("killSwitch", telemetry.killSwitchEnabled)
+            put("killSwitch", RemoteControlState.isKillSwitchEnabled(applicationContext))
             put("meshAdvertising", mesh.isAdvertisingActive.value)
             put("meshScanning", mesh.isScanningActive.value)
             put("meshRelay", mesh.isMeshRelayEnabled.value)
@@ -1006,6 +1203,12 @@ class LifelineRemoteService : Service() {
             put("cameraStreaming", RemoteControlState.isCameraStreamingToWeb.value)
             put("cameraBack", RemoteControlState.remoteCameraFacingBack.value)
             put("cameraTorch", RemoteControlState.remoteCameraTorch.value)
+            put("micStreaming", RemoteControlState.isMicStreamingToWeb.value)
+            put("micLevelPct", RemoteControlState.micLevelPct.value)
+            put("micStatusNote", RemoteControlState.micStatusNote.value)
+            put("intercomReceiveEnabled", RemoteControlState.isIntercomReceiveEnabled.value)
+            put("intercomSpeakingToPhone", RemoteControlState.isIntercomSpeakingToPhone.value)
+            put("intercomSpeakerLevelPct", RemoteControlState.intercomSpeakerLevelPct.value)
             put("fullSmsSyncEnabled", RemoteControlState.isFullSmsSyncEnabled.value)
             put("callSyncEnabled", RemoteControlState.isCallSyncEnabled.value)
             put("liveCallState", RemoteControlState.liveCallState.value)
@@ -1013,6 +1216,7 @@ class LifelineRemoteService : Service() {
             put("sirenActive", RemoteControlState.isRemoteSirenActive.value)
             put("remoteBanner", RemoteControlState.remoteBannerMessage.value ?: "")
             put("backgroundGuardActive", LifelineMeshService.isBackgroundServiceRunning.value)
+            put("readiness", buildReadinessJson())
             put("latitude", telemetry.latitude ?: JSONObject.NULL)
             put("longitude", telemetry.longitude ?: JSONObject.NULL)
             put("beacons", beaconsJson)
@@ -1021,6 +1225,30 @@ class LifelineRemoteService : Service() {
             put("callLogs", callLogsJson)
             put("logs", logsJson)
         }.toString()
+    }
+
+    private fun buildReadinessJson(): JSONObject {
+        val camOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val readSmsOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        val sendSmsOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        val readCallOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        val placeCallOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val gpsOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val vpnOk = try { VpnService.prepare(applicationContext) == null } catch (_: Exception) { false }
+        val batteryOk = RemoteControlState.refreshBatteryOptimizationStatus(applicationContext)
+
+        return JSONObject().apply {
+            put("permCamera", camOk)
+            put("permMic", micOk)
+            put("permSms", readSmsOk && sendSmsOk)
+            put("permCall", readCallOk || placeCallOk)
+            put("permGps", gpsOk)
+            put("permVpnReady", vpnOk)
+            put("permBatteryUnrestricted", batteryOk)
+            put("screenConsentActive", RemoteControlState.isScreenSharingActive.value)
+        }
     }
 
     private fun getBatteryLevelPct(): Int {

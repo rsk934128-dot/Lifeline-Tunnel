@@ -44,9 +44,10 @@ class LifelineCloudRelay(
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val random = SecureRandom()
@@ -56,6 +57,10 @@ class LifelineCloudRelay(
     private var isRunning = false
     @Volatile
     private var isMqttReady = false
+    @Volatile
+    private var lastRxAtMs = 0L
+    @Volatile
+    private var lastPingSentAtMs = 0L
     private var loopJob: Job? = null
     private var pingJob: Job? = null
     private var brokerIndex = 0
@@ -68,20 +73,20 @@ class LifelineCloudRelay(
         isRunning = true
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
-            var backoffMs = 800L
+            var backoffMs = 400L
             while (isRunning && isActive) {
                 if (!RemoteControlState.isCloudRelayEnabled.value) {
                     RemoteControlState.setCloudRelayStatus("OFFLINE")
-                    delay(2000)
+                    delay(1500)
                     continue
                 }
                 if (activeWebSocket == null) {
                     connectOnce()
                     delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(8000L)
+                    backoffMs = (backoffMs * 2).coerceAtMost(3500L)
                 } else {
-                    backoffMs = 800L
-                    delay(3000)
+                    backoffMs = 400L
+                    delay(2000)
                 }
             }
         }
@@ -191,6 +196,25 @@ class LifelineCloudRelay(
         }
     }
 
+    fun publishAudio(chunk: AudioChunkSnapshot) {
+        if (!isMqttReady || !RemoteControlState.isCloudRelayEnabled.value) return
+        val (devId, pin) = currentCreds()
+        val topic = "${topicRoot(devId, pin)}/audio"
+        try {
+            val audioJson = JSONObject().apply {
+                put("seq", chunk.seq)
+                put("sr", chunk.sampleRate)
+                put("pcm", chunk.pcmBase64)
+                put("rms", chunk.rmsPct)
+                put("ts", chunk.ts)
+            }.toString()
+            val encrypted = encryptEnvelope(audioJson, devId, pin)
+            sendMqttPublish(topic, encrypted, retain = false)
+        } catch (e: Exception) {
+            Log.w(TAG, "publishAudio failed: ${e.message}")
+        }
+    }
+
     private fun connectOnce() {
         val url = BROKER_URLS[brokerIndex % BROKER_URLS.size]
         brokerIndex++
@@ -206,6 +230,8 @@ class LifelineCloudRelay(
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.i(TAG, "WebSocket opened to $url; sending MQTT CONNECT")
+                lastRxAtMs = System.currentTimeMillis()
+                lastPingSentAtMs = 0L
                 val (devId, _) = currentCreds()
                 val clientId = "lf_phone_${devId}_${System.currentTimeMillis() % 10000}"
                 webSocket.send(buildMqttConnect(clientId).toByteString())
@@ -286,6 +312,7 @@ class LifelineCloudRelay(
 
     private fun processMqttPacket(ws: WebSocket, packet: ByteArray) {
         if (packet.isEmpty()) return
+        lastRxAtMs = System.currentTimeMillis()
         val firstByte = packet[0].toInt() and 0xFF
         val packetType = firstByte ushr 4
 
@@ -297,6 +324,8 @@ class LifelineCloudRelay(
                     ws.send(buildMqttSubscribe(1, cmdTopic).toByteString())
                     isMqttReady = true
                     RemoteControlState.setCloudRelayStatus("CONNECTED")
+                    lastPingSentAtMs = System.currentTimeMillis()
+                    ws.send(byteArrayOf(0xC0.toByte(), 0x00).toByteString())
                     startPingLoop(ws)
                     scope.launch(Dispatchers.IO) { onConnectedReady() }
                 } else {
@@ -323,6 +352,14 @@ class LifelineCloudRelay(
                     Log.w(TAG, "Invalid command JSON: ${e.message}")
                 }
             }
+            13 -> { // PINGRESP
+                val sent = lastPingSentAtMs
+                if (sent > 0L) {
+                    val rtt = (System.currentTimeMillis() - sent).toInt().coerceIn(1, 9999)
+                    RemoteControlState.setCloudRelayLatencyMs(rtt)
+                    lastPingSentAtMs = 0L
+                }
+            }
         }
     }
 
@@ -330,10 +367,26 @@ class LifelineCloudRelay(
         pingJob?.cancel()
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive && isRunning && activeWebSocket === ws) {
-                delay(20_000L)
+                delay(10_000L)
+                if (!isActive || !isRunning || activeWebSocket !== ws) break
+                val now = System.currentTimeMillis()
+                if (lastRxAtMs > 0L && now - lastRxAtMs > 24_000L) {
+                    Log.w(TAG, "Cloud relay heartbeat timeout (${now - lastRxAtMs}ms); forcing instant reconnect")
+                    cleanupSocket(ws)
+                    try {
+                        ws.cancel()
+                    } catch (_: Exception) {}
+                    break
+                }
                 try {
-                    ws.send(byteArrayOf(0xC0.toByte(), 0x00).toByteString())
+                    lastPingSentAtMs = now
+                    val sent = ws.send(byteArrayOf(0xC0.toByte(), 0x00).toByteString())
+                    if (!sent) {
+                        cleanupSocket(ws)
+                        break
+                    }
                 } catch (_: Exception) {
+                    cleanupSocket(ws)
                     break
                 }
             }

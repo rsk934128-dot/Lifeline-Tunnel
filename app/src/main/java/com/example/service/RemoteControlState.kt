@@ -53,6 +53,14 @@ data class DeviceCallEntry(
     val timestamp: Long
 )
 
+data class AudioChunkSnapshot(
+    val seq: Long,
+    val sampleRate: Int,
+    val pcmBase64: String,
+    val rmsPct: Int,
+    val ts: Long
+)
+
 object RemoteControlState {
     const val DEFAULT_PORT = 8765
     private const val PREFS_NAME = "lifeline_remote_prefs"
@@ -63,6 +71,7 @@ object RemoteControlState {
     private const val KEY_SMS_SYNC_ENABLED = "sms_sync_enabled"
     private const val KEY_CALL_SYNC_ENABLED = "call_sync_enabled"
     private const val KEY_CAMERA_STREAM_ENABLED = "camera_stream_enabled"
+    private const val KEY_INTERCOM_RECEIVE_ENABLED = "intercom_receive_enabled"
 
     private val random = SecureRandom()
     @Volatile
@@ -89,8 +98,14 @@ object RemoteControlState {
     private val _cloudRelayStatus = MutableStateFlow("OFFLINE")
     val cloudRelayStatus = _cloudRelayStatus.asStateFlow()
 
+    private val _cloudRelayLatencyMs = MutableStateFlow<Int?>(null)
+    val cloudRelayLatencyMs = _cloudRelayLatencyMs.asStateFlow()
+
     private val _isAlwaysOn24x7 = MutableStateFlow(true)
     val isAlwaysOn24x7 = _isAlwaysOn24x7.asStateFlow()
+
+    private val _killSwitchEnabled = MutableStateFlow(false)
+    val killSwitchEnabled = _killSwitchEnabled.asStateFlow()
 
     private val _isBatteryOptimizationIgnored = MutableStateFlow(false)
     val isBatteryOptimizationIgnored = _isBatteryOptimizationIgnored.asStateFlow()
@@ -107,6 +122,26 @@ object RemoteControlState {
 
     private val _remoteCameraTorch = MutableStateFlow(false)
     val remoteCameraTorch = _remoteCameraTorch.asStateFlow()
+
+    // Live Microphone Web Stream State
+    private val _isMicStreamingToWeb = MutableStateFlow(false)
+    val isMicStreamingToWeb = _isMicStreamingToWeb.asStateFlow()
+
+    private val _micLevelPct = MutableStateFlow(0)
+    val micLevelPct = _micLevelPct.asStateFlow()
+
+    private val _micStatusNote = MutableStateFlow("OFF")
+    val micStatusNote = _micStatusNote.asStateFlow()
+
+    // Two-Way Audio Intercom (Web Console Mic -> Phone Speaker)
+    private val _isIntercomReceiveEnabled = MutableStateFlow(true)
+    val isIntercomReceiveEnabled = _isIntercomReceiveEnabled.asStateFlow()
+
+    private val _isIntercomSpeakingToPhone = MutableStateFlow(false)
+    val isIntercomSpeakingToPhone = _isIntercomSpeakingToPhone.asStateFlow()
+
+    private val _intercomSpeakerLevelPct = MutableStateFlow(0)
+    val intercomSpeakerLevelPct = _intercomSpeakerLevelPct.asStateFlow()
 
     // Consented Full SMS & Call Sync States
     private val _isFullSmsSyncEnabled = MutableStateFlow(false)
@@ -148,10 +183,16 @@ object RemoteControlState {
 
     val latestScreenFrame = AtomicReference<ByteArray?>(null)
     val latestCameraFrame = AtomicReference<ByteArray?>(null)
+    val cameraFrameSeq = AtomicLong(0L)
+    val latestAudioChunk = AtomicReference<AudioChunkSnapshot?>(null)
     val latestTelemetry = AtomicReference(RemoteTelemetrySnapshot())
     val activeCloudFeedMode = AtomicReference("screen")
     val lastCloudViewerPingAt = AtomicLong(0L)
     val isUiCameraOwnerActive = AtomicBoolean(false)
+
+    private val audioSeqCounter = AtomicLong(0L)
+    private val audioRingLock = Any()
+    private val audioRingBuffer = ArrayDeque<AudioChunkSnapshot>(16)
 
     @Synchronized
     fun init(context: Context) {
@@ -180,6 +221,7 @@ object RemoteControlState {
         _isCloudRelayEnabled.value = prefs.getBoolean(KEY_CLOUD_RELAY_ENABLED, true)
         val autoStart = prefs.getBoolean(KEY_PORTAL_AUTO_START, true)
         _isAlwaysOn24x7.value = autoStart
+        _isIntercomReceiveEnabled.value = prefs.getBoolean(KEY_INTERCOM_RECEIVE_ENABLED, true)
 
         // Restore SMS & Call sync preferences if permissions remain granted
         val smsGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
@@ -195,6 +237,11 @@ object RemoteControlState {
         if (prefs.getBoolean(KEY_CAMERA_STREAM_ENABLED, false) && camGranted) {
             _isCameraStreamingToWeb.value = true
         }
+
+        val appSettings = ctx.getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+        val ks = appSettings.getBoolean("kill_switch_enabled", false)
+        _killSwitchEnabled.value = ks
+        latestTelemetry.set(latestTelemetry.get().copy(killSwitchEnabled = ks))
 
         refreshBatteryOptimizationStatus(ctx)
         refreshLocalIpUrl()
@@ -222,6 +269,21 @@ object RemoteControlState {
         prefs.edit().putBoolean(KEY_PORTAL_AUTO_START, enabled).apply()
     }
 
+    fun isKillSwitchEnabled(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean("kill_switch_enabled", _killSwitchEnabled.value)
+        _killSwitchEnabled.value = enabled
+        return enabled
+    }
+
+    fun setKillSwitchEnabled(context: Context, enabled: Boolean) {
+        _killSwitchEnabled.value = enabled
+        val prefs = context.applicationContext.getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("kill_switch_enabled", enabled).apply()
+        val current = latestTelemetry.get()
+        latestTelemetry.set(current.copy(killSwitchEnabled = enabled))
+    }
+
     fun setCloudRelayEnabled(enabled: Boolean) {
         _isCloudRelayEnabled.value = enabled
         appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -233,6 +295,13 @@ object RemoteControlState {
 
     fun setCloudRelayStatus(status: String) {
         _cloudRelayStatus.value = status
+        if (status != "CONNECTED") {
+            _cloudRelayLatencyMs.value = null
+        }
+    }
+
+    fun setCloudRelayLatencyMs(latencyMs: Int?) {
+        _cloudRelayLatencyMs.value = latencyMs?.coerceAtLeast(1)
     }
 
     fun recordWebClient(label: String?) {
@@ -300,6 +369,65 @@ object RemoteControlState {
 
     fun setCameraTorch(enabled: Boolean) {
         _remoteCameraTorch.value = enabled
+    }
+
+    fun setMicStreamingToWeb(active: Boolean, statusNote: String = if (active) "LIVE" else "OFF") {
+        _isMicStreamingToWeb.value = active
+        _micStatusNote.value = statusNote
+        if (!active) {
+            _micLevelPct.value = 0
+            latestAudioChunk.set(null)
+            synchronized(audioRingLock) {
+                audioRingBuffer.clear()
+            }
+        }
+    }
+
+    fun setMicStatusNote(note: String) {
+        _micStatusNote.value = note
+    }
+
+    fun setIntercomReceiveEnabled(enabled: Boolean) {
+        _isIntercomReceiveEnabled.value = enabled
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean(KEY_INTERCOM_RECEIVE_ENABLED, enabled)?.apply()
+        if (!enabled) {
+            _isIntercomSpeakingToPhone.value = false
+            _intercomSpeakerLevelPct.value = 0
+        }
+    }
+
+    fun setIntercomSpeakingToPhone(active: Boolean, rmsPct: Int) {
+        _isIntercomSpeakingToPhone.value = active
+        _intercomSpeakerLevelPct.value = if (active) rmsPct.coerceIn(0, 100) else 0
+    }
+
+    fun pushAudioChunk(sampleRate: Int, pcmBase64: String, rmsPct: Int) {
+        val nextSeq = audioSeqCounter.incrementAndGet()
+        val snap = AudioChunkSnapshot(
+            seq = nextSeq,
+            sampleRate = sampleRate,
+            pcmBase64 = pcmBase64,
+            rmsPct = rmsPct.coerceIn(0, 100),
+            ts = System.currentTimeMillis()
+        )
+        _micLevelPct.value = snap.rmsPct
+        latestAudioChunk.set(snap)
+        synchronized(audioRingLock) {
+            if (audioRingBuffer.size >= 24) {
+                audioRingBuffer.removeFirst()
+            }
+            audioRingBuffer.addLast(snap)
+        }
+    }
+
+    fun getAudioChunksSince(sinceSeq: Long): List<AudioChunkSnapshot> {
+        synchronized(audioRingLock) {
+            if (sinceSeq <= 0L) {
+                return audioRingBuffer.takeLast(3)
+            }
+            return audioRingBuffer.filter { it.seq > sinceSeq }
+        }
     }
 
     fun setFullSmsSyncEnabled(enabled: Boolean) {

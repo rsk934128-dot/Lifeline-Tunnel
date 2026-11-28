@@ -446,6 +446,122 @@
       font-size: 0.78rem;
       margin-top: 10px;
     }
+
+    .workspace-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+
+    .workspace-tab {
+      flex: 1 1 180px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      font-weight: 800;
+    }
+    .workspace-tab.active {
+      background: rgba(0, 230, 118, 0.14);
+      color: var(--primary);
+      border-color: rgba(0, 230, 118, 0.55);
+    }
+    .workspace-tab.admin-active {
+      background: rgba(255, 214, 0, 0.14);
+      color: var(--warning);
+      border-color: rgba(255, 214, 0, 0.6);
+    }
+
+    .admin-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .admin-kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--secondary);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+    .admin-kpi-card.ok { border-top-color: var(--primary); }
+    .admin-kpi-card.warn { border-top-color: var(--warning); }
+    .admin-kpi-card.err { border-top-color: var(--danger); }
+
+    .admin-kpi-label {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .admin-kpi-val {
+      font-family: var(--mono);
+      font-size: 1.38rem;
+      font-weight: 900;
+      margin-top: 6px;
+      color: var(--text);
+    }
+
+    .admin-kpi-sub {
+      font-size: 0.77rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .admin-table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+    }
+
+    .admin-table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 780px;
+      font-size: 0.8rem;
+    }
+
+    .admin-table th {
+      text-align: left;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .admin-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid rgba(48, 54, 61, 0.55);
+      vertical-align: middle;
+    }
+
+    .admin-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .admin-table tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
   </style>
 </head>
 <body>
@@ -456,6 +572,7 @@
         <p>Vercel / PWABuilder (যেকোনো নেটওয়ার্ক) ও অফলাইন Wi-Fi থেকে রিমোট স্ক্রিন, ক্যামেরা, কল ও SMS কন্ট্রোল করুন</p>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="btn-warning" id="btnGlobalKillSwitch" type="button" aria-pressed="false" title="Sever all tunnels and VPN connections across all connected devices simultaneously" onclick="toggleGlobalKillSwitch()">🛡️ Global Kill Switch: OFF</button>
         <button class="btn-secondary" id="btnInstallPwa" style="display:none;" onclick="installPwa()">📲 Install PWA</button>
         <div class="status-pill" id="connPill">
           <span class="dot" id="connDot"></span>
@@ -464,6 +581,14 @@
       </div>
     </header>
 
+    <div class="workspace-nav" role="tablist" aria-label="Console Workspace Switcher">
+      <button class="workspace-tab active" id="navConsoleTab" role="tab" aria-selected="true" onclick="switchWorkspaceTab('console')">🎛️ Live Device Console</button>
+      <button class="workspace-tab" id="navAdminTab" role="tab" aria-selected="false" onclick="switchWorkspaceTab('admin')">👑 Admin Panel <span class="badge badge-warn" id="adminBadgeCount">0</span></button>
+    </div>
+
+    <div class="toast" id="toastBox"></div>
+
+    <div id="consoleMainView">
     <!-- ADD / CONNECT DEVICE PANEL -->
     <div class="connect-panel">
       <div class="mode-switch">
@@ -514,8 +639,6 @@
       </div>
     </div>
 
-    <div class="toast" id="toastBox"></div>
-
     <div class="grid-main">
       <!-- LEFT COLUMN: LIVE SCREEN & LIVE CAMERA VIEWER -->
       <div>
@@ -546,10 +669,53 @@
 
           <div class="screen-toolbar" id="cameraToolbar" style="display:none;">
             <button class="btn-primary" style="flex:1" onclick="sendCmd('START_CAMERA_STREAM')">▶ Start Cam</button>
-            <button class="btn-secondary" style="flex:1" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip</button>
-            <button class="btn-warning" style="flex:1" onclick="sendCmd('TOGGLE_CAMERA_TORCH')">🔦 Torch</button>
-            <button class="btn-ghost" style="flex:1" onclick="downloadSnapshot()">📸 Snap</button>
-            <button class="btn-danger" style="flex:1" onclick="sendCmd('STOP_CAMERA_STREAM')">⏹ Stop</button>
+            <button class="btn-secondary" style="flex:1" onclick="requestRemoteCameraSnapshot()">📸 Snap</button>
+            <button class="btn-ghost" style="flex:0.8" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip</button>
+            <button class="btn-warning" style="flex:0.8" onclick="sendCmd('TOGGLE_CAMERA_TORCH')">🔦 Torch</button>
+            <button class="btn-ghost" style="flex:0.7" onclick="toggleFullscreenScreen()">⛶</button>
+            <button class="btn-danger" style="flex:0.8" onclick="sendCmd('STOP_CAMERA_STREAM')">⏹ Stop</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">🎙️ TWO-WAY AUDIO INTERCOM</span>
+            <span class="badge badge-warn" id="micBadge">MIC OFF</span>
+          </div>
+          <div style="margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:0.72rem;color:var(--muted);margin-bottom:4px;">
+              <span>PHONE MIC INPUT LEVEL</span>
+              <span id="micLevelLabel">0%</span>
+            </div>
+            <div style="height:8px;background:var(--bg);border:1px solid var(--border);border-radius:999px;overflow:hidden;">
+              <div id="micMeterFill" style="height:100%;width:0%;background:var(--primary);transition:width 0.12s ease;"></div>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-bottom:8px;">
+            <button class="btn-primary" style="flex:1.4" id="btnListenAudio" onclick="toggleBrowserAudioListen()">🔊 Listen Mic</button>
+            <button class="btn-secondary" style="flex:1" onclick="startRemoteMicAndListen()">🎙️ Start Phone Mic</button>
+            <button class="btn-danger" style="flex:0.8" onclick="stopRemoteMic()">⏹ Stop</button>
+          </div>
+          <p id="micHelpText" style="font-size:0.78rem;color:var(--muted);margin-bottom:12px;">ফোনের মাইক্রোফোন শুনতে <b>🔊 Listen Mic</b> চাপুন (প্রথমবার ফোনের Remote ট্যাবে Mic সুইচ অন করতে হতে পারে)।</p>
+
+          <div style="border-top:1px solid var(--border);padding-top:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+              <span style="font-size:0.82rem;font-weight:700;color:var(--secondary);">📢 TALK TO PHONE SPEAKER (WALKIE-TALKIE)</span>
+              <span class="badge badge-warn" id="talkBadge">TALK OFF</span>
+            </div>
+            <div style="margin-bottom:8px;">
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:0.72rem;color:var(--muted);margin-bottom:4px;">
+                <span>OUTGOING WEB VOICE LEVEL</span>
+                <span id="talkLevelLabel">0%</span>
+              </div>
+              <div style="height:8px;background:var(--bg);border:1px solid var(--border);border-radius:999px;overflow:hidden;">
+                <div id="talkMeterFill" style="height:100%;width:0%;background:var(--secondary);transition:width 0.12s ease;"></div>
+              </div>
+            </div>
+            <div class="btn-row" style="margin-bottom:6px;">
+              <button class="btn-secondary" style="flex:1" id="btnTalkIntercom" onclick="toggleWebTalkIntercom()">📢 Talk to Phone</button>
+            </div>
+            <p id="talkHelpText" style="font-size:0.76rem;color:var(--muted);">ব্রাউজার থেকে কথা বললে সরাসরি রিমোট ফোনের স্পিকারে প্লে হবে (HTTPS/Vercel বা localhost প্রয়োজন)।</p>
           </div>
         </div>
 
@@ -607,10 +773,19 @@
           <div class="btn-row">
             <button class="btn-secondary" onclick="pollAllDevices()">🔄 Refresh All</button>
             <button class="btn-ghost" onclick="sendCmd('REFRESH_SMS_AND_CALLS')">📥 Sync SMS &amp; Calls</button>
-            <button class="btn-warning" onclick="sendCmd('TOGGLE_KILL_SWITCH')">🛡️ Kill Switch</button>
-            <button class="btn-danger" onclick="sendCmd('DISCONNECT_VPN')">🔌 Disconnect VPN</button>
+            <button class="btn-primary" id="btnConnectVpn" onclick="sendCmd('CONNECT_VPN')">🚀 Connect VPN</button>
+            <button class="btn-danger" id="btnDisconnectVpn" onclick="sendCmd('DISCONNECT_VPN')">🔌 Disconnect VPN</button>
+            <button class="btn-warning" id="btnKillSwitch" onclick="sendCmd('TOGGLE_KILL_SWITCH')">🛡️ Kill Switch: OFF</button>
           </div>
           <p id="gpsLine" style="margin-top:10px;font-size:0.8rem;font-family:var(--mono);color:var(--muted);">📍 GPS: Waiting telemetry...</p>
+          <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <span style="font-size:0.78rem;font-weight:700;color:var(--secondary);">🛡️ MODULE READINESS &amp; PERMISSIONS</span>
+              <span class="badge badge-warn" id="readinessSummaryBadge">CHECKING</span>
+            </div>
+            <div id="readinessGrid" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            <p id="readinessHint" style="margin-top:6px;font-size:0.74rem;color:var(--muted);">ডিভাইস কানেক্ট হলে ক্যামেরা, মাইক, SMS, কল ও VPN-এর লাইভ পারমিশন স্ট্যাটাস এখানে দেখাবে।</p>
+          </div>
         </div>
 
         <div class="split-2">
@@ -716,6 +891,129 @@
         </div>
       </div>
     </div>
+    </div>
+
+    <!-- ADMIN PANEL WORKSPACE -->
+    <div id="adminPanelView" style="display:none;">
+      <div class="card" id="adminLockGate" style="display:none;max-width:460px;margin:24px auto;text-align:center;">
+        <div class="card-header" style="justify-content:center;">
+          <span class="card-title" style="color:var(--warning);">🔒 ADMIN SESSION LOCKED</span>
+        </div>
+        <p style="font-size:0.84rem;color:var(--muted);margin-bottom:14px;">Admin Panel আনলক করতে আপনার সেট করা পাসকোড লিখুন:</p>
+        <input id="adminUnlockInput" type="password" placeholder="Enter Admin Passcode..." style="margin-bottom:10px;text-align:center;" onkeydown="if(event.key==='Enter')unlockAdminPanel()" />
+        <button class="btn-warning" style="width:100%;" onclick="unlockAdminPanel()">🔓 Unlock Admin Panel</button>
+      </div>
+
+      <div id="adminPanelContent">
+        <div class="admin-kpi-grid">
+          <div class="admin-kpi-card ok">
+            <div class="admin-kpi-label">Fleet Connectivity</div>
+            <div class="admin-kpi-val" id="adminKpiFleet">0 / 0</div>
+            <div class="admin-kpi-sub" id="adminKpiFleetSub">0 Cloud • 0 LAN</div>
+          </div>
+          <div class="admin-kpi-card">
+            <div class="admin-kpi-label">VPN &amp; Kill Switch</div>
+            <div class="admin-kpi-val" id="adminKpiVpn">0 VPN • 0 KS</div>
+            <div class="admin-kpi-sub" id="adminKpiVpnSub">Fleet tunnel governance</div>
+          </div>
+          <div class="admin-kpi-card warn">
+            <div class="admin-kpi-label">Cloud WSS Relay</div>
+            <div class="admin-kpi-val" id="adminKpiLatency">-- ms</div>
+            <div class="admin-kpi-sub" id="adminKpiLatencySub">Average broker RTT</div>
+          </div>
+          <div class="admin-kpi-card err">
+            <div class="admin-kpi-label">Alerts &amp; Readiness</div>
+            <div class="admin-kpi-val" id="adminKpiAlerts">0 ALERTS</div>
+            <div class="admin-kpi-sub" id="adminKpiAlertsSub">Avg module readiness: --</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header" style="flex-wrap:wrap;">
+            <span class="card-title" style="color:var(--warning);">👑 FLEET DEVICE DIRECTORY &amp; GOVERNANCE</span>
+            <div class="btn-row">
+              <button class="btn-secondary btn-mini" onclick="pollAllDevices()">🔄 Refresh Telemetry</button>
+              <button class="btn-primary btn-mini" onclick="exportAdminReport()">⬇️ Export Audit JSON</button>
+              <button class="btn-ghost btn-mini" onclick="switchWorkspaceTab('console')">🎛️ Back to Console</button>
+            </div>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Device / ID</th>
+                  <th>Status &amp; Relay</th>
+                  <th>VPN &amp; Kill Switch</th>
+                  <th>Battery &amp; Ready</th>
+                  <th>Admin Controls</th>
+                </tr>
+              </thead>
+              <tbody id="adminDeviceTableBody">
+                <tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px;">কোনো ডিভাইস যুক্ত নেই। Console ট্যাব থেকে ডিভাইস বা Demo Fleet যোগ করুন।</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">⚡ FLEET POLICY &amp; BULK COMMANDS</span>
+              <span class="badge badge-ok" id="adminOnlineScopeBadge">0 TARGETS</span>
+            </div>
+            <label class="field-label" for="adminPolicyBanner">Fleet-Wide Admin Notice / Policy Alert</label>
+            <input id="adminPolicyBanner" type="text" placeholder="যেমন: জরুরি নিরাপত্তা সতর্কতা — সবাই VPN সংযুক্ত রাখুন।" style="margin-bottom:8px;" />
+            <div class="btn-row" style="margin-bottom:12px;">
+              <button class="btn-secondary" style="flex:1" onclick="adminBroadcastNotice()">📢 Broadcast Notice All</button>
+              <button class="btn-ghost" style="flex:0.7" onclick="broadcastCmd('CLEAR_REMOTE_MESSAGE')">🧹 Clear All</button>
+            </div>
+
+            <label class="field-label">Bulk Security &amp; Tunnel Governance</label>
+            <div class="btn-row" style="margin-bottom:12px;">
+              <button class="btn-primary btn-mini" onclick="broadcastCmd('CONNECT_VPN')">🚀 Connect All VPN</button>
+              <button class="btn-danger btn-mini" onclick="broadcastCmd('DISCONNECT_VPN')">🔌 Disconnect All VPN</button>
+              <button class="btn-danger btn-mini" onclick="adminForceGlobalKillSwitch(true)">🚨 Arm Global Kill Switch</button>
+              <button class="btn-warning btn-mini" onclick="adminForceGlobalKillSwitch(false)">🛡️ Disarm Kill Switch</button>
+              <button class="btn-ghost btn-mini" onclick="broadcastCmd('REFRESH_SMS_AND_CALLS')">📥 Sync All SMS &amp; Calls</button>
+              <button class="btn-secondary btn-mini" onclick="broadcastCmd('START_MESH_SCAN')">📡 Radar All</button>
+            </div>
+
+            <label class="field-label" for="adminFleetTabSelect">Remote App Screen Navigation (All Devices)</label>
+            <div class="btn-row">
+              <select id="adminFleetTabSelect" style="flex:1;">
+                <option value="tunnel">🚀 Tunnel Hub</option>
+                <option value="payload">⚙️ Payload Config</option>
+                <option value="trust">🛡️ Trust &amp; Security</option>
+                <option value="sos">🆘 SOS &amp; Mesh</option>
+                <option value="vision">👁️ AI Vision</option>
+                <option value="remote">🌐 Remote Portal</option>
+              </select>
+              <button class="btn-secondary" onclick="adminSwitchFleetTab()">📲 Switch All Apps</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🔐 ADMIN ACCESS &amp; LIVE AUDIT TRAIL</span>
+              <button class="btn-ghost btn-mini" onclick="clearAdminAudit()">🧹 Clear Log</button>
+            </div>
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:12px;">
+              <label class="field-label" for="adminNewPasscode">Optional Admin Panel Passcode Lock</label>
+              <div class="btn-row">
+                <input id="adminNewPasscode" type="password" placeholder="4-12 chars passcode..." style="flex:1;" />
+                <button class="btn-warning btn-mini" onclick="saveAdminPasscode()">🔒 Set &amp; Lock</button>
+                <button class="btn-ghost btn-mini" id="btnLockAdminNow" style="display:none;" onclick="lockAdminPanel()">🔐 Lock Now</button>
+                <button class="btn-danger btn-mini" id="btnRemoveAdminPass" style="display:none;" onclick="clearAdminPasscode()">✕ Remove</button>
+              </div>
+              <p id="adminPassStatus" style="font-size:0.74rem;color:var(--muted);margin-top:6px;">No passcode lock set (instant access).</p>
+            </div>
+
+            <label class="field-label">Recent Admin Audit Events</label>
+            <div class="list-box" id="adminAuditList" style="max-height:220px;">No admin actions logged yet.</div>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <p class="footer-note">
       Lifeline Tunnel Multi-Device Portal • E2E Encrypted Cloud WSS Relay (Vercel/4G) &amp; Offline Local Wi-Fi HTTP
@@ -736,8 +1034,29 @@
     let feedMode = "screen"; // "screen" or "camera"
     let statusTimer = null;
     let visualTimer = null;
+    let audioTimer = null;
     let latestBlobUrl = null;
     let deferredInstallPrompt = null;
+    let isAudioListening = false;
+    let audioCtx = null;
+    let nextAudioPlayTime = 0;
+    let lastAudioSeq = 0;
+    let isWebTalking = false;
+    let talkStream = null;
+    let talkAudioCtx = null;
+    let talkSourceNode = null;
+    let talkProcessorNode = null;
+    let talkSilentGain = null;
+    let talkAccumSamples = [];
+    let talkAudioSeq = 0;
+    let lastSnapshotHoldUntil = 0;
+    let pendingSnapshotDownload = false;
+    let globalKillSwitchArmed = false;
+    let currentWorkspaceTab = "console";
+    let adminUnlocked = true;
+    const ADMIN_AUDIT_KEY = "lifeline_admin_audit_v1";
+    const ADMIN_PASS_KEY = "lifeline_admin_passcode_v1";
+    let adminAuditLogs = [];
     const cloudSessions = new Map(); // devId -> CloudSession
 
     window.addEventListener("beforeinstallprompt", (e) => {
@@ -831,7 +1150,7 @@
         0x00, 0x04, 77, 81, 84, 84, // "MQTT"
         0x04, // Level 3.1.1
         0x02, // Clean session
-        0x00, 0x1e, // KeepAlive 30s
+        0x00, 0x3c, // KeepAlive 60s (resilient to idle browser timer throttling)
         (cid.length >> 8) & 0xff, cid.length & 0xff, ...cid
       ];
       const pkt = [0x10];
@@ -872,42 +1191,110 @@
         this.ws = null;
         this.ready = false;
         this.closed = false;
+        this.started = false;
+        this.startPromise = null;
         this.brokerIdx = 0;
+        this.reconnectAttempts = 0;
+        this.connectStartedAt = 0;
+        this.lastRxAt = 0;
+        this.lastKeepAliveAt = 0;
+        this.lastPingSentAt = 0;
+        this.awaitingPongAt = 0;
+        this.lastViewerPingAt = 0;
         this.rxBuf = new Uint8Array(0);
         this.topicRoot = null;
         this.aesKey = null;
         this.pingTimer = null;
+        this.connectWatchdogTimer = null;
         this.reconnectTimer = null;
         this.onFirstStatus = null;
       }
 
       async start() {
         if (this.closed) return;
-        if (!window.crypto || !window.crypto.subtle) {
-          throw new Error("Cloud E2E Encryption requires HTTPS (Vercel/PWABuilder). For local HTTP, use Local Wi-Fi URL mode.");
+        if (this.startPromise) return this.startPromise;
+        this.startPromise = (async () => {
+          if (!window.crypto || !window.crypto.subtle) {
+            throw new Error("Cloud E2E Encryption requires HTTPS (Vercel/PWABuilder). For local HTTP, use Local Wi-Fi URL mode.");
+          }
+          this.topicRoot = await deriveTopicRoot(this.dev.target, this.dev.pin);
+          this.aesKey = await deriveAesKey(this.dev.target, this.dev.pin);
+          this.started = true;
+          if (!this.closed) {
+            this.connectSocket();
+          }
+        })();
+        try {
+          await this.startPromise;
+        } finally {
+          if (!this.started) this.startPromise = null;
         }
-        this.topicRoot = await deriveTopicRoot(this.dev.target, this.dev.pin);
-        this.aesKey = await deriveAesKey(this.dev.target, this.dev.pin);
-        this.connectSocket();
+      }
+
+      clearTimers() {
+        clearInterval(this.pingTimer);
+        this.pingTimer = null;
+        clearTimeout(this.connectWatchdogTimer);
+        this.connectWatchdogTimer = null;
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
       }
 
       connectSocket() {
         if (this.closed) return;
+        if (!this.topicRoot || !this.aesKey) {
+          this.start().catch(err => showToast(err.message, true));
+          return;
+        }
+        this.clearTimers();
+
+        if (this.ws) {
+          const prev = this.ws;
+          this.ws = null;
+          try { prev.onopen = prev.onmessage = prev.onclose = prev.onerror = null; } catch (_) {}
+          try { prev.close(1000, "Replacing socket"); } catch (_) {}
+        }
+
         const brokerUrl = BROKERS[this.brokerIdx % BROKERS.length];
         this.brokerIdx++;
         this.ready = false;
         this.rxBuf = new Uint8Array(0);
+        this.connectStartedAt = Date.now();
+        this.lastRxAt = Date.now();
+        this.lastKeepAliveAt = 0;
+        this.lastPingSentAt = 0;
+        this.awaitingPongAt = 0;
 
-        const ws = new WebSocket(brokerUrl, "mqtt");
+        let ws;
+        try {
+          ws = new WebSocket(brokerUrl, "mqtt");
+        } catch (_) {
+          this.scheduleReconnect("WebSocket init failed");
+          return;
+        }
         ws.binaryType = "arraybuffer";
         this.ws = ws;
 
+        // Abort stalled CONNECT / CONNACK handshakes and rotate broker automatically
+        this.connectWatchdogTimer = setTimeout(() => {
+          if (this.closed || this.ws !== ws || this.ready) return;
+          this.forceReconnect("Handshake / CONNACK timeout");
+        }, 7500);
+
         ws.onopen = () => {
-          const cid = `lf_web_${VIEWER_ID}_${Date.now() % 10000}`;
-          ws.send(buildMqttConnect(cid));
+          if (this.ws !== ws || this.closed) return;
+          this.lastRxAt = Date.now();
+          const cid = `lf_web_${VIEWER_ID}_${Date.now() % 100000}`;
+          try {
+            ws.send(buildMqttConnect(cid));
+          } catch (_) {
+            this.forceReconnect("CONNECT send failed");
+          }
         };
 
         ws.onmessage = (ev) => {
+          if (this.ws !== ws || this.closed) return;
+          this.lastRxAt = Date.now();
           const chunk = new Uint8Array(ev.data);
           const merged = new Uint8Array(this.rxBuf.length + chunk.length);
           merged.set(this.rxBuf, 0);
@@ -917,16 +1304,126 @@
         };
 
         ws.onclose = () => {
+          if (this.ws !== ws) return;
+          this.ws = null;
           this.ready = false;
           clearInterval(this.pingTimer);
+          this.pingTimer = null;
+          clearTimeout(this.connectWatchdogTimer);
+          this.connectWatchdogTimer = null;
           if (!this.closed) {
-            this.reconnectTimer = setTimeout(() => this.connectSocket(), 2500);
+            this.scheduleReconnect("Socket closed");
           }
         };
 
         ws.onerror = () => {
+          if (this.ws !== ws) return;
           try { ws.close(); } catch (_) {}
         };
+      }
+
+      scheduleReconnect(reason = "") {
+        if (this.closed || this.reconnectTimer) return;
+        this.dev.connecting = true;
+        renderFleet();
+        const base = Math.min(10000, 400 * Math.pow(1.6, Math.min(this.reconnectAttempts, 6)));
+        const jitter = Math.floor(Math.random() * 250);
+        const delayMs = navigator.onLine === false ? Math.max(2500, base) : Math.round(base + jitter);
+        this.reconnectAttempts++;
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connectSocket();
+        }, delayMs);
+      }
+
+      forceReconnect(reason = "", immediate = false) {
+        if (this.closed) return;
+        this.ready = false;
+        this.clearTimers();
+        if (this.ws) {
+          const old = this.ws;
+          this.ws = null;
+          try { old.onopen = old.onmessage = old.onclose = old.onerror = null; } catch (_) {}
+          try { old.close(1000, reason || "Reconnecting"); } catch (_) {}
+        }
+        if (immediate) {
+          this.reconnectAttempts = 0;
+          this.connectSocket();
+        } else {
+          this.scheduleReconnect(reason);
+        }
+      }
+
+      sendKeepAlivePing() {
+        if (this.closed || !this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+        const now = Date.now();
+        if (this.awaitingPongAt > 0 && now - this.awaitingPongAt > 14000) {
+          this.forceReconnect("PINGRESP timeout");
+          return false;
+        }
+        if (this.lastRxAt > 0 && now - this.lastRxAt > 24000) {
+          this.forceReconnect("Idle RX timeout");
+          return false;
+        }
+        try {
+          this.ws.send(new Uint8Array([0xc0, 0x00])); // MQTT PINGREQ
+          this.lastKeepAliveAt = now;
+          this.lastPingSentAt = now;
+          if (this.awaitingPongAt === 0) {
+            this.awaitingPongAt = now;
+          }
+          return true;
+        } catch (_) {
+          this.forceReconnect("PINGREQ send error");
+          return false;
+        }
+      }
+
+      sendViewerPing() {
+        if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        this.lastViewerPingAt = Date.now();
+        this.sendCommand("VIEWER_PING", { feedMode }).catch(() => {});
+      }
+
+      ensureAlive(wakeTriggered = false) {
+        if (this.closed) return;
+        if (!this.topicRoot || !this.aesKey) {
+          this.start().catch(() => {});
+          return;
+        }
+        const now = Date.now();
+        if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+          if (wakeTriggered) {
+            this.forceReconnect("Wake reconnect", true);
+          } else if (!this.reconnectTimer) {
+            this.connectSocket();
+          }
+          return;
+        }
+        if (this.ws.readyState === WebSocket.CONNECTING) {
+          if (this.connectStartedAt > 0 && now - this.connectStartedAt > 8000) {
+            this.forceReconnect("Stalled CONNECT", wakeTriggered);
+          }
+          return;
+        }
+        if (this.ws.readyState === WebSocket.OPEN) {
+          if (!this.ready) {
+            if (this.connectStartedAt > 0 && now - this.connectStartedAt > 8000) {
+              this.forceReconnect("Stalled CONNACK", wakeTriggered);
+            }
+            return;
+          }
+          if ((this.awaitingPongAt > 0 && now - this.awaitingPongAt > 14000) ||
+              (this.lastRxAt > 0 && now - this.lastRxAt > 24000)) {
+            this.forceReconnect("Stale open socket", wakeTriggered);
+            return;
+          }
+          if (wakeTriggered || now - this.lastKeepAliveAt >= 8000) {
+            if (this.sendKeepAlivePing()) {
+              this.sendViewerPing();
+            }
+          }
+        }
       }
 
       drainPackets() {
@@ -953,23 +1450,45 @@
       }
 
       async handlePacket(pkt) {
+        this.lastRxAt = Date.now();
         const type = pkt[0] >> 4;
         if (type === 2) { // CONNACK
           if (pkt.length >= 4 && pkt[3] === 0) {
+            clearTimeout(this.connectWatchdogTimer);
+            this.connectWatchdogTimer = null;
             this.ready = true;
-            this.ws.send(buildMqttSubscribe(1, [
-              `${this.topicRoot}/status`,
-              `${this.topicRoot}/frame`
-            ]));
+            this.reconnectAttempts = 0;
+            try {
+              this.ws.send(buildMqttSubscribe(1, [
+                `${this.topicRoot}/status`,
+                `${this.topicRoot}/frame`,
+                `${this.topicRoot}/audio`
+              ]));
+            } catch (_) {
+              this.forceReconnect("SUBSCRIBE send error");
+              return;
+            }
             clearInterval(this.pingTimer);
+            this.sendKeepAlivePing();
             this.pingTimer = setInterval(() => {
-              if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-                this.ws.send(new Uint8Array([0xc0, 0x00]));
-                this.sendCommand("VIEWER_PING", { feedMode });
+              if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+              if (this.sendKeepAlivePing()) {
+                this.sendViewerPing();
               }
-            }, 4000);
-            setTimeout(() => this.sendCommand("VIEWER_PING", { feedMode }), 150);
+            }, 8000);
+            setTimeout(() => this.sendViewerPing(), 120);
+          } else {
+            this.forceReconnect("CONNACK rejected");
           }
+        } else if (type === 13) { // PINGRESP
+          this.awaitingPongAt = 0;
+          if (this.lastPingSentAt > 0) {
+            this.dev.wssLatencyMs = Math.max(1, Date.now() - this.lastPingSentAt);
+            this.lastPingSentAt = 0;
+            renderFleet();
+          }
+        } else if (type === 14) { // DISCONNECT
+          this.forceReconnect("Broker DISCONNECT");
         } else if (type === 3) { // PUBLISH
           let idx = 1;
           while (idx < pkt.length && (pkt[idx] & 0x80) !== 0) idx++;
@@ -1006,6 +1525,10 @@
               if (activeDeviceId === this.dev.id && obj.mode === feedMode && obj.jpg) {
                 showBase64Jpeg(obj.jpg);
               }
+            } else if (topic.endsWith("/audio")) {
+              if (activeDeviceId === this.dev.id) {
+                handleIncomingAudioChunk(obj);
+              }
             }
           } catch (_) {
             // Wrong PIN or unverified packet
@@ -1014,8 +1537,12 @@
       }
 
       async sendCommand(action, payload = {}) {
+        if (this.closed) {
+          return { ok: false, message: "Cloud session closed" };
+        }
         if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-          return { ok: false, message: "Cloud relay still connecting..." };
+          this.ensureAlive(true);
+          return { ok: false, message: "Cloud relay reconnecting..." };
         }
         const msg = {
           action,
@@ -1023,17 +1550,26 @@
           feedMode,
           ...payload
         };
-        const enc = await encryptJson(msg, this.aesKey);
-        this.ws.send(buildMqttPublish(`${this.topicRoot}/cmd`, enc));
-        return { ok: true, message: `Sent ${action} via Cloud Relay` };
+        try {
+          const enc = await encryptJson(msg, this.aesKey);
+          this.ws.send(buildMqttPublish(`${this.topicRoot}/cmd`, enc));
+          return { ok: true, message: `Sent ${action} via Cloud Relay` };
+        } catch (_) {
+          this.forceReconnect("Command send failed");
+          return { ok: false, message: "Connection lost — reconnecting..." };
+        }
       }
 
       stop() {
         this.closed = true;
         this.ready = false;
-        clearInterval(this.pingTimer);
-        clearTimeout(this.reconnectTimer);
-        try { this.ws?.close(); } catch (_) {}
+        this.clearTimers();
+        if (this.ws) {
+          const old = this.ws;
+          this.ws = null;
+          try { old.onopen = old.onmessage = old.onclose = old.onerror = null; } catch (_) {}
+          try { old.close(1000, "Session stopped"); } catch (_) {}
+        }
       }
     }
 
@@ -1093,6 +1629,7 @@
       }
 
       loadSavedDevices();
+      loadAdminState();
       renderFleet();
       devices.forEach(d => {
         if (d.transport === "cloud") ensureCloudSession(d);
@@ -1126,16 +1663,14 @@
         devices.forEach(d => {
           if (d.transport === "cloud" && !d.isDemo) {
             const sess = ensureCloudSession(d);
-            if (sess && (!sess.ws || sess.ws.readyState !== WebSocket.OPEN)) {
-              sess.connectSocket();
-            } else if (sess && sess.ready) {
-              sess.sendCommand("VIEWER_PING", { feedMode });
-            }
+            sess?.ensureAlive(true);
           }
         });
         pollAllDevices();
       };
       window.addEventListener("online", instantWakeReconnect);
+      window.addEventListener("focus", instantWakeReconnect);
+      window.addEventListener("pageshow", instantWakeReconnect);
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") instantWakeReconnect();
       });
@@ -1181,7 +1716,12 @@
     }
 
     function selectDevice(id) {
+      if (isWebTalking && activeDeviceId !== id) {
+        stopWebTalkIntercom(true);
+      }
       activeDeviceId = id;
+      lastAudioSeq = 0;
+      nextAudioPlayTime = 0;
       const dev = getActiveDevice();
       renderFleet();
       if (dev && dev.status) {
@@ -1199,7 +1739,11 @@
     }
 
     function removeDevice(event, id) {
-      event.stopPropagation();
+      if (event) event.stopPropagation();
+      const targetDev = devices.find(d => d.id === id);
+      if (isWebTalking && activeDeviceId === id) {
+        stopWebTalkIntercom(true);
+      }
       stopCloudSession(id);
       devices = devices.filter(d => d.id !== id);
       if (activeDeviceId === id) {
@@ -1213,6 +1757,7 @@
       } else {
         clearVisualPreview();
       }
+      recordAdminAudit("REMOVE_DEVICE", targetDev ? (targetDev.label || targetDev.target) : id, "Removed from fleet");
       showToast("ডিভাইস তালিকা থেকে সরানো হয়েছে।");
     }
 
@@ -1363,10 +1908,24 @@
         internetPing: vpnActive ? 24 : 42,
         downloadSpeed: vpnActive ? "312 KB/s" : "0.0 KB/s",
         uploadSpeed: vpnActive ? "94 KB/s" : "0.0 KB/s",
+        killSwitch: false,
+        readiness: {
+          permCamera: true,
+          permMic: true,
+          permSms: true,
+          permCall: true,
+          permGps: true,
+          permVpnReady: true,
+          permBatteryUnrestricted: true,
+          screenConsentActive: true
+        },
         screenSharingActive: true,
         cameraStreaming: true,
         cameraBack: true,
         cameraTorch: false,
+        micStreaming: false,
+        micLevelPct: 0,
+        micStatusNote: "OFF",
         fullSmsSyncEnabled: true,
         callSyncEnabled: true,
         liveCallState: "IDLE",
@@ -1420,6 +1979,8 @@
       }
 
       broadcastBar.style.display = devices.length >= 2 ? "flex" : "none";
+      updateGlobalKillSwitchButton(onlineDevices);
+      renderAdminPanel();
 
       if (devices.length === 0) {
         grid.innerHTML = `<div style="font-size:0.82rem;color:var(--muted);padding:6px 0;">কোনো ডিভাইস যুক্ত করা হয়নি। ফোনের <b>🌐 Remote</b> ট্যাবে <b>START WEB PORTAL SERVER</b> চালু করে উপরের বক্সে <b>Cloud ID ও 6-Digit PIN</b> দিয়ে <b>➕ Add &amp; Connect</b> চাপুন।</div>`;
@@ -1431,14 +1992,17 @@
         const st = d.status || {};
         const dotCls = d.isDemo ? "demo" : (d.online ? "online" : (d.connecting ? "connecting" : "offline"));
         const tags = [];
-        if (d.transport === "cloud" && !d.isDemo) tags.push("☁️24/7");
+        if (d.transport === "cloud" && !d.isDemo) {
+          tags.push(d.wssLatencyMs ? `☁️WSS ${d.wssLatencyMs}ms` : "☁️24/7");
+        }
         if (st.batteryLevel != null && st.batteryLevel >= 0) tags.push(`🔋${st.batteryLevel}%`);
+        if (st.killSwitch) tags.push("🛡️KS");
         if (st.vpnActive) tags.push("🔑VPN");
         if (st.meshAdvertising) tags.push("🆘SOS");
         if (st.cameraStreaming) tags.push("📷CAM");
         if (st.screenSharingActive) tags.push("📱SCR");
         if (st.liveCallState && st.liveCallState !== "IDLE") tags.push("📞CALL");
-        const stateLabel = d.online ? (tags.join(" ") || "READY") : (d.connecting ? "CONNECTING..." : "OFFLINE");
+        const stateLabel = d.online ? (tags.join(" ") || "READY") : (d.connecting ? "AUTO-RECONNECT..." : "OFFLINE");
         return `
           <div class="device-chip ${isActive ? "active" : ""}" onclick="selectDevice('${d.id}')">
             <div class="device-chip-top">
@@ -1460,8 +2024,328 @@
     function startPolling() {
       clearInterval(statusTimer);
       clearInterval(visualTimer);
+      clearInterval(audioTimer);
       statusTimer = setInterval(pollAllDevices, 2500);
       visualTimer = setInterval(refreshVisualFeed, 350);
+      audioTimer = setInterval(pollLanAudio, 240);
+    }
+
+    // --- LIVE MICROPHONE WEB AUDIO API ENGINE ---
+    function ensureAudioContext() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) {
+        showToast("এই ব্রাউজারে Web Audio API সাপোর্ট করে না।", true);
+        return null;
+      }
+      if (!audioCtx) {
+        audioCtx = new AC();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function updateAudioListenButton() {
+      const btn = document.getElementById("btnListenAudio");
+      if (!btn) return;
+      if (isAudioListening) {
+        btn.textContent = "🔇 Mute Browser Audio";
+        btn.className = "btn-warning";
+      } else {
+        btn.textContent = "🔊 Listen Mic";
+        btn.className = "btn-primary";
+      }
+    }
+
+    async function toggleBrowserAudioListen() {
+      isAudioListening = !isAudioListening;
+      updateAudioListenButton();
+      if (isAudioListening) {
+        ensureAudioContext();
+        nextAudioPlayTime = 0;
+        const dev = getActiveDevice();
+        if (dev && !dev.status?.micStreaming && !dev.isDemo) {
+          await sendCmd("START_MIC_STREAM");
+        } else {
+          showToast("🔊 ব্রাউজার স্পিকার চালু হয়েছে! মাইক্রোফোনের শব্দ শোনা যাবে।");
+        }
+        if (dev && dev.status) renderStatus(dev.status, dev);
+      } else {
+        showToast("🔇 ব্রাউজারে অডিও প্লে মিউট করা হয়েছে।");
+        const dev = getActiveDevice();
+        if (dev && dev.status) renderStatus(dev.status, dev);
+      }
+    }
+
+    async function startRemoteMicAndListen() {
+      isAudioListening = true;
+      updateAudioListenButton();
+      ensureAudioContext();
+      nextAudioPlayTime = 0;
+      await sendCmd("START_MIC_STREAM");
+    }
+
+    async function stopRemoteMic() {
+      isAudioListening = false;
+      updateAudioListenButton();
+      await sendCmd("STOP_MIC_STREAM");
+    }
+
+    function handleIncomingAudioChunk(chunk) {
+      if (!chunk || !chunk.pcm) return;
+      if (typeof chunk.rms === "number") {
+        updateMicMeter(chunk.rms);
+      }
+      if (chunk.seq && chunk.seq <= lastAudioSeq) return;
+      if (chunk.seq) lastAudioSeq = chunk.seq;
+      if (!isAudioListening) return;
+
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      try {
+        const bytes = base64ToBytes(chunk.pcm);
+        const sampleCount = Math.floor(bytes.length / 2);
+        if (sampleCount <= 0) return;
+        const sr = chunk.sr || 8000;
+        const audioBuf = ctx.createBuffer(1, sampleCount, sr);
+        const channel = audioBuf.getChannelData(0);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+        for (let i = 0; i < sampleCount; i++) {
+          channel[i] = view.getInt16(i * 2, true) / 32768.0;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(ctx.destination);
+        const now = ctx.currentTime;
+        if (nextAudioPlayTime < now + 0.02 || nextAudioPlayTime > now + 0.45) {
+          nextAudioPlayTime = now + 0.035;
+        }
+        src.start(nextAudioPlayTime);
+        nextAudioPlayTime += audioBuf.duration;
+      } catch (_) {}
+    }
+
+    function updateMicMeter(rmsPct) {
+      const pct = Math.max(0, Math.min(100, Number(rmsPct || 0)));
+      const fill = document.getElementById("micMeterFill");
+      const lbl = document.getElementById("micLevelLabel");
+      if (fill) fill.style.width = `${pct}%`;
+      if (lbl) lbl.textContent = `${pct}%`;
+    }
+
+    function updateTalkMeter(rmsPct) {
+      const pct = Math.max(0, Math.min(100, Number(rmsPct || 0)));
+      const fill = document.getElementById("talkMeterFill");
+      const lbl = document.getElementById("talkLevelLabel");
+      if (fill) fill.style.width = `${pct}%`;
+      if (lbl) lbl.textContent = `${pct}%`;
+    }
+
+    function updateTalkIntercomButton() {
+      const btn = document.getElementById("btnTalkIntercom");
+      if (!btn) return;
+      if (isWebTalking) {
+        btn.textContent = "⏹ Stop Talking (Intercom Live)";
+        btn.className = "btn-danger";
+      } else {
+        btn.textContent = "📢 Talk to Phone";
+        btn.className = "btn-secondary";
+      }
+    }
+
+    async function toggleWebTalkIntercom() {
+      if (isWebTalking) {
+        await stopWebTalkIntercom(false);
+      } else {
+        await startWebTalkIntercom();
+      }
+    }
+
+    async function startWebTalkIntercom() {
+      const dev = getActiveDevice();
+      if (!dev) {
+        return showToast("আগে একটি ডিভাইস যুক্ত বা সিলেক্ট করুন।", true);
+      }
+      if (dev.status && dev.status.intercomReceiveEnabled === false) {
+        return showToast("⚠️ ফোনের Remote ট্যাবে 'TWO-WAY INTERCOM SPEAKER' সুইচ বন্ধ আছে!", true);
+      }
+      if (dev.isDemo) {
+        isWebTalking = true;
+        updateTalkIntercomButton();
+        updateTalkMeter(42);
+        if (dev.status) {
+          dev.status.intercomSpeakingToPhone = true;
+          renderStatus(dev.status, dev);
+        }
+        return showToast("📢 [DEMO] ওয়াকি-টকি ইন্টারকম সক্রিয় হয়েছে!");
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return showToast("⚠️ মাইক্রোফোন অ্যাক্সেস করতে HTTPS (Vercel/PWABuilder) বা localhost দিয়ে খুলুন।", true);
+      }
+
+      try {
+        talkStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1
+          }
+        });
+      } catch (e) {
+        return showToast("মাইক্রোফোন পারমিশন পাওয়া যায়নি: " + (e.message || "Permission denied"), true);
+      }
+
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) {
+        talkStream.getTracks().forEach(t => t.stop());
+        talkStream = null;
+        return showToast("এই ব্রাউজারে Web Audio API সাপোর্ট করে না।", true);
+      }
+
+      talkAudioCtx = new AC();
+      if (talkAudioCtx.state === "suspended") {
+        await talkAudioCtx.resume().catch(() => {});
+      }
+
+      talkAccumSamples = [];
+      const targetSr = 8000;
+      const srcSr = talkAudioCtx.sampleRate || 48000;
+      const ratio = srcSr / targetSr;
+
+      talkSourceNode = talkAudioCtx.createMediaStreamSource(talkStream);
+      talkProcessorNode = talkAudioCtx.createScriptProcessor(4096, 1, 1);
+      talkSilentGain = talkAudioCtx.createGain();
+      talkSilentGain.gain.value = 0;
+
+      talkProcessorNode.onaudioprocess = (ev) => {
+        if (!isWebTalking) return;
+        const active = getActiveDevice();
+        if (!active || active.id !== dev.id) return;
+
+        const input = ev.inputBuffer.getChannelData(0);
+        const outLen = Math.floor(input.length / ratio);
+        for (let i = 0; i < outLen; i++) {
+          const srcIdx = i * ratio;
+          const idx0 = Math.floor(srcIdx);
+          const idx1 = Math.min(input.length - 1, idx0 + 1);
+          const frac = srcIdx - idx0;
+          const sample = input[idx0] * (1 - frac) + input[idx1] * frac;
+          const clamped = Math.max(-1, Math.min(1, sample));
+          talkAccumSamples.push(clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767));
+        }
+
+        // Send ~160ms chunks (1280 samples @ 8kHz = 2560 bytes) for crisp low-latency WSS walkie-talkie
+        while (talkAccumSamples.length >= 1280) {
+          const slice = talkAccumSamples.splice(0, 1280);
+          let sumSq = 0;
+          const int16 = new Int16Array(slice.length);
+          for (let i = 0; i < slice.length; i++) {
+            const v = slice[i];
+            int16[i] = v;
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / slice.length);
+          const rmsPct = Math.min(100, Math.round((rms / 9000) * 100));
+          updateTalkMeter(rmsPct);
+
+          const bytes = new Uint8Array(int16.buffer);
+          const pcmB64 = bytesToBase64(bytes);
+          sendIntercomPcmFrame(active, pcmB64, targetSr, rmsPct, ++talkAudioSeq);
+        }
+      };
+
+      talkSourceNode.connect(talkProcessorNode);
+      talkProcessorNode.connect(talkSilentGain);
+      talkSilentGain.connect(talkAudioCtx.destination);
+
+      talkAudioSeq = 0;
+      isWebTalking = true;
+      updateTalkIntercomButton();
+      await sendCmdToDevice(dev, "START_INTERCOM_TALK").catch(() => {});
+      if (dev.status) renderStatus(dev.status, dev);
+      showToast("📢 ওয়াকি-টকি চালু হয়েছে! এখন কথা বললে ফোনের স্পিকারে শোনা যাবে।");
+    }
+
+    async function stopWebTalkIntercom(silent = false) {
+      const wasTalking = isWebTalking;
+      isWebTalking = false;
+      talkAccumSamples = [];
+      updateTalkIntercomButton();
+      updateTalkMeter(0);
+
+      try { talkProcessorNode?.disconnect(); } catch (_) {}
+      try { talkSourceNode?.disconnect(); } catch (_) {}
+      try { talkSilentGain?.disconnect(); } catch (_) {}
+      talkProcessorNode = null;
+      talkSourceNode = null;
+      talkSilentGain = null;
+
+      if (talkStream) {
+        talkStream.getTracks().forEach(t => t.stop());
+        talkStream = null;
+      }
+      if (talkAudioCtx) {
+        try { await talkAudioCtx.close(); } catch (_) {}
+        talkAudioCtx = null;
+      }
+
+      const dev = getActiveDevice();
+      if (wasTalking && dev) {
+        if (dev.isDemo && dev.status) {
+          dev.status.intercomSpeakingToPhone = false;
+        } else {
+          await sendCmdToDevice(dev, "STOP_INTERCOM_TALK").catch(() => {});
+        }
+        if (dev.status) renderStatus(dev.status, dev);
+      }
+      if (!silent && wasTalking) {
+        showToast("🔇 ওয়াকি-টকি ইন্টারকম বন্ধ করা হয়েছে।");
+      }
+    }
+
+    function sendIntercomPcmFrame(dev, pcmB64, sampleRate, rmsPct, seq) {
+      if (!dev || !isWebTalking) return;
+      if (dev.transport === "cloud") {
+        const sess = cloudSessions.get(dev.id);
+        if (sess && sess.ready && sess.ws && sess.ws.readyState === WebSocket.OPEN && sess.ws.bufferedAmount < 131072) {
+          sess.sendCommand("INTERCOM_AUDIO", {
+            seq,
+            sr: sampleRate,
+            pcm: pcmB64,
+            rms: rmsPct
+          }).catch(() => {});
+        }
+      } else if (dev.transport === "lan") {
+        fetch(`${dev.target}/api/intercom`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Lifeline-Pin": dev.pin
+          },
+          body: JSON.stringify({ seq, sr: sampleRate, pcm: pcmB64, rms: rmsPct })
+        }).catch(() => {});
+      }
+    }
+
+    async function pollLanAudio() {
+      const dev = getActiveDevice();
+      if (!dev || !dev.online || dev.isDemo || dev.transport !== "lan") return;
+      if (!isAudioListening && !dev.status?.micStreaming) return;
+      try {
+        const res = await fetch(`${dev.target}/api/audio?since=${lastAudioSeq}&t=${Date.now()}`, {
+          headers: { "X-Lifeline-Pin": dev.pin }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (typeof data.rms === "number") updateMicMeter(data.rms);
+        if (Array.isArray(data.chunks)) {
+          for (const ch of data.chunks) {
+            handleIncomingAudioChunk(ch);
+          }
+        }
+      } catch (_) {}
     }
 
     async function pollAllDevices() {
@@ -1471,12 +2355,13 @@
         if (dev.isDemo) return;
         if (dev.transport === "cloud") {
           const sess = ensureCloudSession(dev);
-          if (dev.online && dev.lastSeen && now - dev.lastSeen > 16000) {
+          sess?.ensureAlive(false);
+          if (dev.online && dev.lastSeen && now - dev.lastSeen > 25000) {
             dev.online = false;
             dev.connecting = true;
           }
-          if (sess && sess.ready) {
-            sess.sendCommand("VIEWER_PING", { feedMode });
+          if (sess && sess.ready && now - sess.lastViewerPingAt >= 2400) {
+            sess.sendViewerPing();
           }
           return;
         }
@@ -1509,6 +2394,12 @@
       img.src = "data:image/jpeg;base64," + b64;
       img.style.display = "block";
       ph.style.display = "none";
+      if (pendingSnapshotDownload) {
+        pendingSnapshotDownload = false;
+        lastSnapshotHoldUntil = Date.now() + 30000;
+        downloadSnapshot();
+        showToast("✅ রিমোট ক্যামেরা স্ন্যাপশট ক্যাপচার ও ডাউনলোড সম্পন্ন!");
+      }
     }
 
     async function refreshVisualFeed() {
@@ -1521,7 +2412,9 @@
       }
       if (dev.transport === "cloud") {
         const activeFeed = feedMode === "camera" ? dev.status?.cameraStreaming : dev.status?.screenSharingActive;
-        if (!activeFeed) clearVisualPreview();
+        if (!activeFeed && Date.now() > lastSnapshotHoldUntil) {
+          clearVisualPreview();
+        }
         return;
       }
       const endpoint = feedMode === "camera" ? "/api/camera.jpg" : "/api/screen.jpg";
@@ -1573,9 +2466,30 @@
         if (action === "STOP_MESH_SOS") dev.status.meshAdvertising = false;
         if (action === "TRIGGER_FIND_SIREN") dev.status.sirenActive = true;
         if (action === "STOP_FIND_SIREN") dev.status.sirenActive = false;
+        if (action === "CONNECT_VPN") {
+          dev.status.vpnActive = true;
+          dev.status.downloadSpeed = "312 KB/s";
+          dev.status.uploadSpeed = "94 KB/s";
+        }
+        if (action === "DISCONNECT_VPN") {
+          dev.status.vpnActive = false;
+          dev.status.downloadSpeed = "0.0 KB/s";
+          dev.status.uploadSpeed = "0.0 KB/s";
+        }
+        if (action === "TOGGLE_KILL_SWITCH") dev.status.killSwitch = !dev.status.killSwitch;
+        if (action === "TOGGLE_GLOBAL_KILL_SWITCH") {
+          const nextKs = typeof payload.enabled === "boolean" ? payload.enabled : !dev.status.killSwitch;
+          dev.status.killSwitch = nextKs;
+          if (nextKs) {
+            dev.status.vpnActive = false;
+            dev.status.downloadSpeed = "0.0 KB/s";
+            dev.status.uploadSpeed = "0.0 KB/s";
+          }
+        }
         if (action === "STOP_SCREEN_SHARE") dev.status.screenSharingActive = false;
         if (action === "START_CAMERA_STREAM") dev.status.cameraStreaming = true;
         if (action === "STOP_CAMERA_STREAM") dev.status.cameraStreaming = false;
+        if (dev.status) renderStatus(dev.status, dev);
         return { ok: true, message: `[DEMO ${dev.label}] ${action}` };
       }
       if (dev.transport === "cloud") {
@@ -1605,6 +2519,47 @@
       }
     }
 
+    function updateGlobalKillSwitchButton(onlineDevices = devices.filter(d => d.online)) {
+      const btn = document.getElementById("btnGlobalKillSwitch");
+      if (!btn) return;
+      const armedCount = onlineDevices.filter(d => d.status && d.status.killSwitch).length;
+      if (onlineDevices.length > 0 && armedCount === onlineDevices.length) {
+        globalKillSwitchArmed = true;
+      } else if (onlineDevices.length === 0 || armedCount === 0) {
+        globalKillSwitchArmed = false;
+      }
+      const isPartial = onlineDevices.length > 0 && armedCount > 0 && armedCount < onlineDevices.length;
+      btn.setAttribute("aria-pressed", String(globalKillSwitchArmed));
+      if (globalKillSwitchArmed) {
+        btn.className = "btn-danger";
+        btn.textContent = "🚨 Global Kill Switch: ON";
+      } else if (isPartial) {
+        btn.className = "btn-danger";
+        btn.textContent = `🚨 Global Kill Switch: ${armedCount}/${onlineDevices.length}`;
+      } else {
+        btn.className = "btn-warning";
+        btn.textContent = "🛡️ Global Kill Switch: OFF";
+      }
+    }
+
+    async function toggleGlobalKillSwitch() {
+      const targets = devices.filter(d => d.online);
+      if (targets.length === 0) {
+        return showToast("কোনো অনলাইন ডিভাইস নেই—আগে ডিভাইস কানেক্ট করুন।", true);
+      }
+      const allArmed = targets.every(d => d.status && d.status.killSwitch);
+      const nextEnabled = !allArmed;
+      globalKillSwitchArmed = nextEnabled;
+      updateGlobalKillSwitchButton(targets);
+
+      await broadcastCmd("TOGGLE_GLOBAL_KILL_SWITCH", {
+        enabled: nextEnabled,
+        message: nextEnabled
+          ? "🚨 GLOBAL KILL SWITCH ARMED — All VPN tunnels & connections severed!"
+          : "🛡️ Global Kill Switch disarmed from Web Console."
+      });
+    }
+
     async function broadcastCmd(action, payload = {}) {
       const targets = devices.filter(d => d.online);
       if (targets.length === 0) return showToast("কোনো অনলাইন ডিভাইস নেই।", true);
@@ -1616,6 +2571,7 @@
         } catch (_) {}
       }));
       await pollAllDevices();
+      recordAdminAudit(action, `${okCount}/${targets.length} online devices`, payload.message || (payload.param ? `param=${payload.param}` : "Fleet broadcast"));
       showToast(`⚡ Broadcast ${action}: ${okCount}/${targets.length}টি ডিভাইসে পাঠানো হয়েছে!`);
     }
 
@@ -1666,6 +2622,38 @@
       document.getElementById("smsPhone").value = num;
       document.getElementById("callPhone").value = num;
       showToast(`Selected ${num} for SMS / Call`);
+    }
+
+    async function requestRemoteCameraSnapshot() {
+      const dev = getActiveDevice();
+      if (!dev) return showToast("আগে একটি ডিভাইস যুক্ত বা সিলেক্ট করুন।", true);
+      if (feedMode !== "camera") selectFeedMode("camera");
+
+      const img = document.getElementById("liveFeedImg");
+      if (dev.status?.cameraStreaming && img.src && img.style.display !== "none") {
+        downloadSnapshot();
+        await sendCmdToDevice(dev, "CAPTURE_CAMERA_SNAPSHOT").catch(() => {});
+        showToast("📸 লাইভ ক্যামেরা স্ন্যাপশট সেভ করা হয়েছে!");
+        return;
+      }
+
+      lastSnapshotHoldUntil = Date.now() + 25000;
+      pendingSnapshotDownload = true;
+      showToast("📸 রিমোট ফোনের ক্যামেরা স্ন্যাপশট ক্যাপচার হচ্ছে...");
+      const res = await sendCmdToDevice(dev, "CAPTURE_CAMERA_SNAPSHOT").catch(e => ({ ok: false, message: e.message }));
+      if (res && !res.ok) {
+        pendingSnapshotDownload = false;
+        showToast(res.message || "Snapshot failed", true);
+      } else if (dev.transport === "lan") {
+        setTimeout(async () => {
+          await refreshVisualFeed();
+          if (pendingSnapshotDownload && img.src && img.style.display !== "none") {
+            pendingSnapshotDownload = false;
+            downloadSnapshot();
+            showToast("✅ রিমোট ক্যামেরা স্ন্যাপশট সেভ সম্পন্ন!");
+          }
+        }, 700);
+      }
     }
 
     function downloadSnapshot() {
@@ -1720,6 +2708,26 @@
       netEl.textContent = d.networkTransport || "ONLINE";
       netEl.style.color = d.networkTransport === "OFFLINE" ? "var(--danger)" : "var(--secondary)";
 
+      const ksBtn = document.getElementById("btnKillSwitch");
+      if (ksBtn) {
+        if (d.killSwitch) {
+          ksBtn.textContent = "🛡️ Kill Switch: ON";
+          ksBtn.className = "btn-danger";
+        } else {
+          ksBtn.textContent = "🛡️ Kill Switch: OFF";
+          ksBtn.className = "btn-warning";
+        }
+      }
+
+      const connectVpnBtn = document.getElementById("btnConnectVpn");
+      const disconnectVpnBtn = document.getElementById("btnDisconnectVpn");
+      if (connectVpnBtn && disconnectVpnBtn) {
+        connectVpnBtn.style.opacity = d.vpnActive ? "0.6" : "1";
+        disconnectVpnBtn.style.opacity = d.vpnActive ? "1" : "0.6";
+      }
+
+      renderReadinessStatus(d);
+
       const feedBadge = document.getElementById("feedBadge");
       const activeVisual = feedMode === "camera" ? d.cameraStreaming : d.screenSharingActive;
       if (activeVisual) {
@@ -1730,6 +2738,50 @@
       } else {
         feedBadge.textContent = "WAITING CONSENT";
         feedBadge.className = "badge badge-warn";
+      }
+
+      const micBadge = document.getElementById("micBadge");
+      const micHelp = document.getElementById("micHelpText");
+      if (d.micStreaming) {
+        micBadge.textContent = isAudioListening ? "LIVE • LISTENING" : "MIC ON • CLICK LISTEN";
+        micBadge.className = isAudioListening ? "badge badge-ok" : "badge badge-warn";
+        if (typeof d.micLevelPct === "number") updateMicMeter(d.micLevelPct);
+        micHelp.textContent = isAudioListening
+          ? "🎙️ ফোনের মাইক্রোফোন থেকে লাইভ অডিও চলছে..."
+          : "ফোনের মাইক্রোফোন চালু আছে—শুনতে '🔊 Listen Mic' বাটনে ক্লিক করুন।";
+      } else {
+        micBadge.textContent = "MIC OFF";
+        micBadge.className = "badge badge-warn";
+        updateMicMeter(0);
+        if (d.micStatusNote === "OPEN_APP_OR_TAP_NOTIF") {
+          micHelp.textContent = "⚠️ Android 14+ নিরাপত্তার কারণে ফোনের নোটিফিকেশন ট্যাপ করুন অথবা Remote ট্যাবে 'LIVE MICROPHONE' সুইচটি অন করুন।";
+        } else if (d.micStatusNote === "PERMISSION_NEEDED") {
+          micHelp.textContent = "⚠️ ফোনের Remote ট্যাবে 'LIVE MICROPHONE' সুইচ অন করে মাইক্রোফোন পারমিশন দিন।";
+        } else {
+          micHelp.textContent = "ফোনের মাইক্রোফোন শুনতে '🔊 Listen Mic' চাপুন অথবা ফোনের Remote ট্যাবে Mic চালু করুন।";
+        }
+      }
+
+      const talkBadge = document.getElementById("talkBadge");
+      const talkHelp = document.getElementById("talkHelpText");
+      if (talkBadge && talkHelp) {
+        if (d.intercomReceiveEnabled === false) {
+          talkBadge.textContent = "PHONE MUTED";
+          talkBadge.className = "badge badge-err";
+          talkHelp.textContent = "⚠️ ফোনের Remote ট্যাবে 'TWO-WAY INTERCOM SPEAKER' সুইচ বন্ধ আছে—ফোন থেকে অন করুন।";
+        } else if (isWebTalking) {
+          talkBadge.textContent = "TALKING LIVE";
+          talkBadge.className = "badge badge-ok";
+          talkHelp.textContent = "📢 আপনার কথা এখন সরাসরি রিমোট ফোনের স্পিকারে শোনা যাচ্ছে!";
+        } else if (d.intercomSpeakingToPhone) {
+          talkBadge.textContent = "PLAYING ON PHONE";
+          talkBadge.className = "badge badge-ok";
+          talkHelp.textContent = "🔊 ব্রাউজার থেকে ফোনের স্পিকারে লাইভ ভয়েস প্লে হচ্ছে...";
+        } else {
+          talkBadge.textContent = "TALK OFF";
+          talkBadge.className = "badge badge-warn";
+          talkHelp.textContent = "ব্রাউজার থেকে কথা বললে সরাসরি রিমোট ফোনের স্পিকারে প্লে হবে (HTTPS/Vercel বা localhost প্রয়োজন)।";
+        }
       }
 
       const smsSyncBadge = document.getElementById("smsSyncBadge");
@@ -1814,6 +2866,363 @@
       } else {
         logBox.textContent = "No recent logs.";
       }
+    }
+
+    function renderReadinessStatus(d) {
+      const grid = document.getElementById("readinessGrid");
+      const badge = document.getElementById("readinessSummaryBadge");
+      const hint = document.getElementById("readinessHint");
+      if (!grid || !badge || !hint) return;
+
+      const r = d.readiness || {};
+      const items = [
+        { key: "permCamera", label: "📷 Camera", ok: !!r.permCamera, fix: "Remote ট্যাবে Camera পারমিশন দিন" },
+        { key: "permMic", label: "🎙️ Mic", ok: !!r.permMic, fix: "Remote ট্যাবে Mic পারমিশন দিন" },
+        { key: "permSms", label: "✉️ SMS", ok: !!r.permSms, fix: "SMS ইনবক্স/সেন্ড পারমিশন দিন" },
+        { key: "permCall", label: "📞 Calls", ok: !!r.permCall, fix: "Call Log/Phone পারমিশন দিন" },
+        { key: "permVpnReady", label: "🔑 VPN", ok: !!r.permVpnReady, fix: "Tunnel ট্যাবে একবার Connect চাপুন" },
+        { key: "screenConsentActive", label: "📱 Screen", ok: !!r.screenConsentActive, fix: "Remote ট্যাবে Start Screen Share চাপুন" },
+        { key: "permGps", label: "📍 GPS", ok: !!r.permGps, fix: "Location পারমিশন দিন" },
+        { key: "permBatteryUnrestricted", label: "🔋 24/7 Battery", ok: !!r.permBatteryUnrestricted, fix: "Battery Unrestricted চালু করুন" }
+      ];
+
+      const readyCount = items.filter(i => i.ok).length;
+      badge.textContent = `${readyCount}/${items.length} READY`;
+      badge.className = "badge " + (readyCount >= 7 ? "badge-ok" : "badge-warn");
+
+      grid.innerHTML = items.map(it => {
+        const cls = it.ok ? "badge-ok" : "badge-warn";
+        const mark = it.ok ? "✓" : "!";
+        return `<span class="badge ${cls}" title="${escapeHtml(it.fix)}" style="padding:4px 8px;font-size:0.7rem;">${it.label} ${mark}</span>`;
+      }).join("");
+
+      const missing = items.filter(i => !i.ok && i.key !== "screenConsentActive");
+      if (missing.length === 0) {
+        hint.textContent = "✅ ফোনের সব প্রোগ্রাম (VPN, Camera, Mic, SMS, Call, GPS, 24/7 Lock) ওয়েব কন্ট্রোলের জন্য সম্পূর্ণ প্রস্তুত!";
+      } else {
+        hint.textContent = "⚠️ বাকি আছে: " + missing.map(m => `${m.label} (${m.fix})`).join(" • ");
+      }
+    }
+
+    function loadAdminState() {
+      try {
+        const raw = localStorage.getItem(ADMIN_AUDIT_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) adminAuditLogs = parsed.slice(0, 60);
+        }
+      } catch (_) {}
+      const pass = localStorage.getItem(ADMIN_PASS_KEY);
+      adminUnlocked = !pass;
+      updateAdminLockUi();
+      renderAdminAudit();
+    }
+
+    function recordAdminAudit(action, target, detail = "", level = "info") {
+      const entry = {
+        ts: new Date().toLocaleTimeString([], { hour12: false }),
+        action: String(action || "ACTION"),
+        target: String(target || "Fleet"),
+        detail: String(detail || ""),
+        level
+      };
+      adminAuditLogs.unshift(entry);
+      if (adminAuditLogs.length > 60) adminAuditLogs.length = 60;
+      try {
+        localStorage.setItem(ADMIN_AUDIT_KEY, JSON.stringify(adminAuditLogs));
+      } catch (_) {}
+      renderAdminAudit();
+    }
+
+    function renderAdminAudit() {
+      const box = document.getElementById("adminAuditList");
+      if (!box) return;
+      if (!adminAuditLogs.length) {
+        box.textContent = "No admin actions logged yet.";
+        return;
+      }
+      box.innerHTML = adminAuditLogs.map(item => {
+        const color = item.level === "danger" ? "var(--danger)" : (item.level === "warn" ? "var(--warning)" : "var(--primary)");
+        return `<div class="list-item"><div><span style="color:var(--muted)">[${escapeHtml(item.ts)}]</span> <b style="color:${color}">${escapeHtml(item.action)}</b> • ${escapeHtml(item.target)}${item.detail ? `<br><span style="color:var(--muted)">${escapeHtml(item.detail)}</span>` : ""}</div></div>`;
+      }).join("");
+    }
+
+    function clearAdminAudit() {
+      adminAuditLogs = [];
+      localStorage.removeItem(ADMIN_AUDIT_KEY);
+      renderAdminAudit();
+      showToast("Admin audit trail cleared.");
+    }
+
+    function switchWorkspaceTab(tab) {
+      currentWorkspaceTab = tab === "admin" ? "admin" : "console";
+      const consoleView = document.getElementById("consoleMainView");
+      const adminView = document.getElementById("adminPanelView");
+      const navConsole = document.getElementById("navConsoleTab");
+      const navAdmin = document.getElementById("navAdminTab");
+
+      if (currentWorkspaceTab === "admin") {
+        consoleView.style.display = "none";
+        adminView.style.display = "block";
+        navConsole.className = "workspace-tab";
+        navAdmin.className = "workspace-tab admin-active";
+        navConsole.setAttribute("aria-selected", "false");
+        navAdmin.setAttribute("aria-selected", "true");
+        updateAdminLockUi();
+        renderAdminPanel();
+      } else {
+        consoleView.style.display = "block";
+        adminView.style.display = "none";
+        navConsole.className = "workspace-tab active";
+        navAdmin.className = "workspace-tab";
+        navConsole.setAttribute("aria-selected", "true");
+        navAdmin.setAttribute("aria-selected", "false");
+      }
+    }
+
+    function updateAdminLockUi() {
+      const pass = localStorage.getItem(ADMIN_PASS_KEY);
+      const gate = document.getElementById("adminLockGate");
+      const content = document.getElementById("adminPanelContent");
+      const btnLock = document.getElementById("btnLockAdminNow");
+      const btnRem = document.getElementById("btnRemoveAdminPass");
+      const statusEl = document.getElementById("adminPassStatus");
+      if (!gate || !content) return;
+
+      if (pass && !adminUnlocked) {
+        gate.style.display = "block";
+        content.style.display = "none";
+      } else {
+        gate.style.display = "none";
+        content.style.display = "block";
+      }
+      if (btnLock) btnLock.style.display = pass ? "inline-flex" : "none";
+      if (btnRem) btnRem.style.display = pass ? "inline-flex" : "none";
+      if (statusEl) {
+        statusEl.textContent = pass
+          ? "🔒 Admin Passcode is configured (session unlocked)."
+          : "No passcode lock set (instant access).";
+      }
+    }
+
+    function saveAdminPasscode() {
+      const input = document.getElementById("adminNewPasscode");
+      const val = (input?.value || "").trim();
+      if (val.length < 4) {
+        return showToast("পাসকোড কমপক্ষে ৪ অক্ষরের দিন।", true);
+      }
+      localStorage.setItem(ADMIN_PASS_KEY, val);
+      if (input) input.value = "";
+      adminUnlocked = false;
+      updateAdminLockUi();
+      recordAdminAudit("ADMIN_LOCK_ENABLED", "Admin Panel", "Passcode configured & session locked", "warn");
+      showToast("🔒 Admin Passcode সেট হয়েছে এবং প্যানেল লক করা হয়েছে।");
+    }
+
+    function lockAdminPanel() {
+      if (!localStorage.getItem(ADMIN_PASS_KEY)) return;
+      adminUnlocked = false;
+      updateAdminLockUi();
+      showToast("🔐 Admin Panel locked.");
+    }
+
+    function unlockAdminPanel() {
+      const pass = localStorage.getItem(ADMIN_PASS_KEY);
+      const input = document.getElementById("adminUnlockInput");
+      const entered = (input?.value || "").trim();
+      if (!pass || entered === pass) {
+        adminUnlocked = true;
+        if (input) input.value = "";
+        updateAdminLockUi();
+        renderAdminPanel();
+        recordAdminAudit("ADMIN_UNLOCKED", "Admin Panel", "Passcode verified");
+        showToast("🔓 Admin Panel unlocked!");
+      } else {
+        showToast("❌ ভুল Admin Passcode!", true);
+      }
+    }
+
+    function clearAdminPasscode() {
+      localStorage.removeItem(ADMIN_PASS_KEY);
+      adminUnlocked = true;
+      updateAdminLockUi();
+      recordAdminAudit("ADMIN_LOCK_REMOVED", "Admin Panel", "Passcode lock cleared", "warn");
+      showToast("Admin Passcode মুছে ফেলা হয়েছে।");
+    }
+
+    function renderAdminPanel() {
+      const online = devices.filter(d => d.online);
+      const cloudCount = devices.filter(d => d.transport === "cloud").length;
+      const lanCount = devices.filter(d => d.transport === "lan").length;
+      const vpnCount = online.filter(d => d.status && d.status.vpnActive).length;
+      const ksCount = online.filter(d => d.status && d.status.killSwitch).length;
+      const rtts = online.map(d => d.wssLatencyMs).filter(v => typeof v === "number" && v > 0);
+      const avgRtt = rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) : null;
+      const alertCount = online.filter(d => d.status && (d.status.meshAdvertising || d.status.sirenActive || d.status.killSwitch)).length;
+
+      const readinessScores = online.map(d => {
+        const r = d.status?.readiness;
+        if (!r) return null;
+        const keys = ["permCamera", "permMic", "permSms", "permCall", "permGps", "permVpnReady", "permBatteryUnrestricted", "screenConsentActive"];
+        return keys.filter(k => !!r[k]).length;
+      }).filter(v => v !== null);
+      const avgReady = readinessScores.length
+        ? (readinessScores.reduce((a, b) => a + b, 0) / readinessScores.length).toFixed(1) + "/8"
+        : "--";
+
+      const setTxt = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+      setTxt("adminBadgeCount", String(devices.length));
+      setTxt("adminOnlineScopeBadge", `${online.length} ONLINE TARGETS`);
+      setTxt("adminKpiFleet", `${online.length} / ${devices.length}`);
+      setTxt("adminKpiFleetSub", `${cloudCount} Cloud WSS • ${lanCount} LAN HTTP`);
+      setTxt("adminKpiVpn", `${vpnCount} VPN • ${ksCount} KS`);
+      setTxt("adminKpiVpnSub", ksCount > 0 ? `${ksCount} device(s) Kill Switch ARMED` : "All tunnels normal");
+      setTxt("adminKpiLatency", avgRtt != null ? `${avgRtt} ms` : "-- ms");
+      setTxt("adminKpiLatencySub", `${online.filter(d => d.transport === "cloud").length} active WSS links`);
+      setTxt("adminKpiAlerts", `${alertCount} ALERT${alertCount === 1 ? "" : "S"}`);
+      setTxt("adminKpiAlertsSub", `Avg readiness: ${avgReady}`);
+
+      const tbody = document.getElementById("adminDeviceTableBody");
+      if (!tbody) return;
+      if (devices.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px;">কোনো ডিভাইস যুক্ত নেই। Console ট্যাব থেকে ডিভাইস বা Demo Fleet যোগ করুন।</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = devices.map(d => {
+        const st = d.status || {};
+        const name = escapeHtml(d.label || st.deviceName || d.target);
+        const statusBadge = d.isDemo
+          ? `<span class="badge badge-warn">DEMO</span>`
+          : (d.online
+            ? `<span class="badge badge-ok">ONLINE</span>`
+            : (d.connecting ? `<span class="badge badge-warn">RECONNECT</span>` : `<span class="badge badge-err">OFFLINE</span>`));
+        const relayTxt = d.transport === "cloud"
+          ? (d.wssLatencyMs ? `☁️ WSS ${d.wssLatencyMs}ms` : "☁️ Cloud")
+          : "📶 LAN HTTP";
+        const vpnBadge = st.vpnActive
+          ? `<span class="badge badge-ok">VPN ON</span>`
+          : `<span class="badge badge-warn">STANDBY</span>`;
+        const ksBadge = st.killSwitch
+          ? `<span class="badge badge-err">KS ARMED</span>`
+          : `<span class="badge badge-ok">KS OFF</span>`;
+        const batTxt = (st.batteryLevel != null && st.batteryLevel >= 0) ? `🔋 ${st.batteryLevel}%` : "--";
+        const r = st.readiness || {};
+        const readyNum = ["permCamera", "permMic", "permSms", "permCall", "permGps", "permVpnReady", "permBatteryUnrestricted", "screenConsentActive"]
+          .filter(k => !!r[k]).length;
+
+        return `
+          <tr>
+            <td>
+              <div style="font-weight:800;">${name}</div>
+              <div style="font-family:var(--mono);font-size:0.72rem;color:var(--muted);">${escapeHtml(d.target)}</div>
+            </td>
+            <td>
+              ${statusBadge}
+              <div style="font-family:var(--mono);font-size:0.72rem;color:var(--muted);margin-top:4px;">${relayTxt}</div>
+            </td>
+            <td>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">${vpnBadge} ${ksBadge}</div>
+              <div style="font-family:var(--mono);font-size:0.7rem;color:var(--muted);margin-top:4px;">↓${escapeHtml(st.downloadSpeed || "0")} ↑${escapeHtml(st.uploadSpeed || "0")}</div>
+            </td>
+            <td>
+              <div style="font-family:var(--mono);">${batTxt} • ${st.is24x7AlwaysOn ? "24/7" : "MANUAL"}</div>
+              <div style="font-family:var(--mono);font-size:0.7rem;color:var(--muted);margin-top:4px;">Ready: ${st.readiness ? readyNum + "/8" : "--"}</div>
+            </td>
+            <td>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button class="btn-secondary btn-mini" onclick="adminOpenDeviceInConsole('${d.id}')">🎛️ Open</button>
+                <button class="${st.vpnActive ? "btn-danger" : "btn-primary"} btn-mini" onclick="adminTriggerDeviceCmd('${d.id}', '${st.vpnActive ? "DISCONNECT_VPN" : "CONNECT_VPN"}')">${st.vpnActive ? "🔌 Cut VPN" : "🚀 VPN"}</button>
+                <button class="btn-warning btn-mini" onclick="adminTriggerDeviceCmd('${d.id}', 'TOGGLE_KILL_SWITCH')">🛡️ KS</button>
+                <button class="btn-ghost btn-mini" title="Rename device" onclick="adminRenameDevice('${d.id}')">✏️</button>
+                <button class="btn-danger btn-mini" title="Remove device" onclick="removeDevice(null, '${d.id}')">✕</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function adminOpenDeviceInConsole(id) {
+      selectDevice(id);
+      switchWorkspaceTab("console");
+    }
+
+    async function adminTriggerDeviceCmd(id, action, payload = {}) {
+      const dev = devices.find(d => d.id === id);
+      if (!dev) return;
+      try {
+        const res = await sendCmdToDevice(dev, action, payload);
+        recordAdminAudit(action, dev.label || dev.target, res?.message || "Dispatched", action.includes("KILL") || action === "DISCONNECT_VPN" ? "warn" : "info");
+        showToast(res?.message || `Sent ${action}`, res && !res.ok);
+        await pollAllDevices();
+      } catch (e) {
+        showToast("Admin command failed: " + e.message, true);
+      }
+    }
+
+    function adminRenameDevice(id) {
+      const dev = devices.find(d => d.id === id);
+      if (!dev) return;
+      const next = window.prompt("নতুন ডিভাইসের নাম লিখুন:", dev.label || dev.target);
+      if (next === null) return;
+      const clean = next.trim();
+      if (!clean) return;
+      dev.label = clean;
+      saveDevices();
+      renderFleet();
+      if (activeDeviceId === dev.id && dev.status) renderStatus(dev.status, dev);
+      recordAdminAudit("RENAME_DEVICE", dev.target, `Renamed to "${clean}"`);
+      showToast(`ডিভাইসের নাম "${clean}" আপডেট হয়েছে।`);
+    }
+
+    function adminBroadcastNotice() {
+      const msg = document.getElementById("adminPolicyBanner")?.value.trim();
+      if (!msg) return showToast("ব্রডকাস্ট করার জন্য নোটিশ লিখুন।", true);
+      broadcastCmd("SHOW_REMOTE_MESSAGE", { message: msg });
+    }
+
+    function adminForceGlobalKillSwitch(enable) {
+      globalKillSwitchArmed = !!enable;
+      updateGlobalKillSwitchButton();
+      broadcastCmd("TOGGLE_GLOBAL_KILL_SWITCH", {
+        enabled: !!enable,
+        message: enable
+          ? "🚨 ADMIN POLICY: Global Kill Switch ARMED — All VPN tunnels severed!"
+          : "🛡️ ADMIN POLICY: Global Kill Switch disarmed."
+      });
+    }
+
+    function adminSwitchFleetTab() {
+      const tab = document.getElementById("adminFleetTabSelect")?.value || "tunnel";
+      broadcastCmd("SWITCH_TAB", { param: tab });
+    }
+
+    function exportAdminReport() {
+      const report = {
+        exportedAt: new Date().toISOString(),
+        viewerId: VIEWER_ID,
+        fleetCount: devices.length,
+        devices: devices.map(d => ({
+          label: d.label,
+          transport: d.transport,
+          target: d.target,
+          online: !!d.online,
+          isDemo: !!d.isDemo,
+          wssLatencyMs: d.wssLatencyMs || null,
+          status: d.status || null
+        })),
+        auditLogs: adminAuditLogs
+      };
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `lifeline_admin_report_${Date.now()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      recordAdminAudit("EXPORT_REPORT", `${devices.length} devices`, "Fleet audit JSON exported");
+      showToast("⬇️ Admin Fleet Audit JSON ডাউনলোড সম্পন্ন!");
     }
 
     function escapeHtml(str) {

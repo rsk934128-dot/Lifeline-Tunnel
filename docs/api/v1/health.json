@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "service": "Lifeline Tunnel Unlimited Web Console & E2E Cloud Relay",
+  "apiVersion": "v1",
+  "transport": "wss-mqtt-aes256gcm",
+  "audioChunkMs": 160,
+  "audioSampleRate": 8000,
+  "brokers": [
+    "wss://broker.emqx.io:8084/mqtt",
+    "wss://broker.hivemq.com:8884/mqtt"
+  ]
+}

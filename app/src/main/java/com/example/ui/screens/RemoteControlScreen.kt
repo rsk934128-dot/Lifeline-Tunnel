@@ -59,6 +59,12 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
     val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
     val remoteCameraFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
     val remoteCameraTorch by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
+    val isMicStreamingToWeb by viewModel.isMicStreamingToWeb.collectAsStateWithLifecycle()
+    val micLevelPct by viewModel.micLevelPct.collectAsStateWithLifecycle()
+    val micStatusNote by viewModel.micStatusNote.collectAsStateWithLifecycle()
+    val isIntercomReceiveEnabled by viewModel.isIntercomReceiveEnabled.collectAsStateWithLifecycle()
+    val isIntercomSpeakingToPhone by viewModel.isIntercomSpeakingToPhone.collectAsStateWithLifecycle()
+    val intercomSpeakerLevelPct by viewModel.intercomSpeakerLevelPct.collectAsStateWithLifecycle()
     val isFullSmsSyncEnabled by viewModel.isFullSmsSyncEnabled.collectAsStateWithLifecycle()
     val isCallSyncEnabled by viewModel.isCallSyncEnabled.collectAsStateWithLifecycle()
     val liveCallState by viewModel.liveCallState.collectAsStateWithLifecycle()
@@ -112,6 +118,17 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
             Toast.makeText(context, "📷 লাইভ ক্যামেরা ওয়েব স্ট্রিম চালু হয়েছে", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "ক্যামেরা স্ট্রিমের জন্য CAMERA অনুমতি প্রয়োজন", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setMicStreamingToWeb(true)
+            Toast.makeText(context, "🎙️ লাইভ মাইক্রোফোন অডিও স্ট্রিম চালু হয়েছে", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "অডিও শোনার জন্য RECORD_AUDIO অনুমতি প্রয়োজন", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -893,6 +910,183 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                                     fontSize = 11.sp
                                 )
                             }
+                        }
+                    }
+
+                    HorizontalDivider(color = CyberSurfaceVariant)
+
+                    // Live Microphone Audio Stream Section
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (isMicStreamingToWeb) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                contentDescription = "Live Microphone Stream",
+                                tint = if (isMicStreamingToWeb) CyberPrimary else CyberSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "LIVE MICROPHONE AUDIO (WEB)",
+                                    style = TextStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = CyberTextPrimary,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                                Text(
+                                    text = if (isMicStreamingToWeb) {
+                                        "মাইক্রোফোন চালু • ওয়েবসাইটে 'Listen Mic' চাপলেই শোনা যাবে ($micStatusNote)"
+                                    } else {
+                                        "চালু করলে ওয়েবসাইট থেকে ফোনের চারপাশের শব্দ লাইভ শুনতে পারবেন"
+                                    },
+                                    style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary)
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = isMicStreamingToWeb,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable) {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        viewModel.setMicStreamingToWeb(true)
+                                    } else {
+                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                } else {
+                                    viewModel.setMicStreamingToWeb(false)
+                                }
+                            },
+                            modifier = Modifier.testTag("mic_web_stream_switch")
+                        )
+                    }
+
+                    if (isMicStreamingToWeb) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "AUDIO INPUT LEVEL",
+                                    style = TextStyle(
+                                        fontSize = 9.sp,
+                                        color = CyberPrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                Text(
+                                    text = "$micLevelPct%",
+                                    style = TextStyle(
+                                        fontSize = 9.sp,
+                                        color = CyberPrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (micLevelPct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                                color = CyberPrimary,
+                                trackColor = CyberSurfaceVariant
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = CyberSurfaceVariant)
+
+                    // Two-Way Intercom Speaker (Web Console -> Phone Speaker)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (isIntercomReceiveEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                contentDescription = "Two-Way Intercom Speaker",
+                                tint = if (isIntercomSpeakingToPhone) CyberPrimary else if (isIntercomReceiveEnabled) CyberSecondary else CyberTextMuted,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "TWO-WAY INTERCOM SPEAKER",
+                                    style = TextStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = CyberTextPrimary,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                                Text(
+                                    text = if (isIntercomSpeakingToPhone) {
+                                        "📢 ওয়েবসাইট থেকে সরাসরি কথা বলা হচ্ছে..."
+                                    } else if (isIntercomReceiveEnabled) {
+                                        "ওয়েবসাইটের 'Talk to Phone' চাপলে ফোনের স্পিকারে শোনা যাবে"
+                                    } else {
+                                        "ইনকামিং ইন্টারকম মিউট করা আছে"
+                                    },
+                                    style = TextStyle(
+                                        fontSize = 10.sp,
+                                        color = if (isIntercomSpeakingToPhone) CyberPrimary else CyberTextSecondary
+                                    )
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = isIntercomReceiveEnabled,
+                            onCheckedChange = { viewModel.setIntercomReceiveEnabled(it) },
+                            modifier = Modifier.testTag("intercom_allow_switch")
+                        )
+                    }
+
+                    if (isIntercomSpeakingToPhone) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "🔊 INCOMING WEB VOICE",
+                                    style = TextStyle(
+                                        fontSize = 9.sp,
+                                        color = CyberSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                Text(
+                                    text = "$intercomSpeakerLevelPct%",
+                                    style = TextStyle(
+                                        fontSize = 9.sp,
+                                        color = CyberSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (intercomSpeakerLevelPct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                                color = CyberSecondary,
+                                trackColor = CyberSurfaceVariant
+                            )
                         }
                     }
                 }

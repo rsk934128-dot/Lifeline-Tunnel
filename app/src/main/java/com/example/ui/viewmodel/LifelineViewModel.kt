@@ -14,6 +14,8 @@ import com.example.data.gemini.GeminiClient
 import android.content.Intent
 import com.example.service.LifelineVpnService
 import com.example.service.LifelineMeshService
+import com.example.service.LifelineMicService
+import com.example.service.LifelineIntercomPlayer
 import com.example.service.LifelineRemoteService
 import com.example.service.LifelineScreenShareService
 import com.example.service.BluetoothMeshManager
@@ -31,9 +33,17 @@ import kotlinx.coroutines.launch
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.security.SecureRandom
 import java.util.Base64
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 enum class ConnectionState {
     DISCONNECTED,
@@ -47,6 +57,14 @@ sealed interface AiState {
     data class Success(val response: String) : AiState
     data class Error(val message: String) : AiState
 }
+
+data class SniDiagnosticResult(
+    val host: String,
+    val transport: String,
+    val isOpen: Boolean,
+    val latencyMs: Int?,
+    val detail: String
+)
 
 class LifelineViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
@@ -67,6 +85,15 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
     private val _internetPing = MutableStateFlow<Int?>(null)
     val internetPing: StateFlow<Int?> = _internetPing.asStateFlow()
+
+    private val _connectivityDiagnosis = MutableStateFlow("READY")
+    val connectivityDiagnosis: StateFlow<String> = _connectivityDiagnosis.asStateFlow()
+
+    private val _isRunningSniDiagnostic = MutableStateFlow(false)
+    val isRunningSniDiagnostic: StateFlow<Boolean> = _isRunningSniDiagnostic.asStateFlow()
+
+    private val _sniDiagnosticResult = MutableStateFlow<SniDiagnosticResult?>(null)
+    val sniDiagnosticResult: StateFlow<SniDiagnosticResult?> = _sniDiagnosticResult.asStateFlow()
 
     // Offline Bluetooth Mesh SOS Manager (Process-level singleton survives Activity exit)
     val meshManager = BluetoothMeshManager.getInstance(application)
@@ -97,6 +124,12 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     val isCameraStreamingToWeb: StateFlow<Boolean> = RemoteControlState.isCameraStreamingToWeb
     val remoteCameraFacingBack: StateFlow<Boolean> = RemoteControlState.remoteCameraFacingBack
     val remoteCameraTorch: StateFlow<Boolean> = RemoteControlState.remoteCameraTorch
+    val isMicStreamingToWeb: StateFlow<Boolean> = RemoteControlState.isMicStreamingToWeb
+    val micLevelPct: StateFlow<Int> = RemoteControlState.micLevelPct
+    val micStatusNote: StateFlow<String> = RemoteControlState.micStatusNote
+    val isIntercomReceiveEnabled: StateFlow<Boolean> = RemoteControlState.isIntercomReceiveEnabled
+    val isIntercomSpeakingToPhone: StateFlow<Boolean> = RemoteControlState.isIntercomSpeakingToPhone
+    val intercomSpeakerLevelPct: StateFlow<Int> = RemoteControlState.intercomSpeakerLevelPct
     val isFullSmsSyncEnabled: StateFlow<Boolean> = RemoteControlState.isFullSmsSyncEnabled
     val isCallSyncEnabled: StateFlow<Boolean> = RemoteControlState.isCallSyncEnabled
     val liveCallState: StateFlow<String> = RemoteControlState.liveCallState
@@ -380,6 +413,15 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             RemoteControlState.commandEvents.collect { event ->
                 when (event.action) {
+                    "SET_KILL_SWITCH" -> {
+                        val next = event.param.equals("true", ignoreCase = true)
+                        if (_killSwitchEnabled.value != next) {
+                            setKillSwitchEnabled(next)
+                        }
+                        if (next && event.extra == "sever" && _connectionState.value != ConnectionState.DISCONNECTED) {
+                            stopTunnel()
+                        }
+                    }
                     "TOGGLE_KILL_SWITCH" -> {
                         setKillSwitchEnabled(!_killSwitchEnabled.value)
                     }
@@ -516,8 +558,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
     fun setKillSwitchEnabled(enabled: Boolean) {
         _killSwitchEnabled.value = enabled
-        val prefs = getApplication<Application>().getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("kill_switch_enabled", enabled).apply()
+        RemoteControlState.setKillSwitchEnabled(getApplication(), enabled)
         
         viewModelScope.launch {
             repository.insertLog(
@@ -758,29 +799,58 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Verifies real device internet access and latency.
-     * Ensures web browsing, social media, messaging, and Google services work smoothly with the VPN Key.
+     * Verifies real device internet access, SIM/Wi-Fi transport, and captive-portal/zero-MB carrier blocks.
      */
     fun verifyInternetConnectivity() {
         viewModelScope.launch(Dispatchers.IO) {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val transportLabel = when {
+                isWifi -> "WI-FI"
+                isCellular -> "SIM 4G/5G"
+                caps != null -> "OTHER"
+                else -> "OFFLINE"
+            }
+
+            if (caps == null) {
+                _isInternetWorking.value = false
+                _internetPing.value = null
+                _connectivityDiagnosis.value = "NO_NETWORK"
+                repository.insertLog(
+                    TunnelLogEntity(
+                        level = "WARN",
+                        message = "কোনো Wi-Fi বা SIM Mobile Data চালু নেই। আগে ডাটা চালু করুন।"
+                    )
+                )
+                return@launch
+            }
+
             val startTime = System.currentTimeMillis()
             var reachable = false
+            var captiveRedirect = false
             try {
-                // Quick socket test to public DNS/anycast (non-blocking, fast)
-                val socket = java.net.Socket()
-                socket.connect(java.net.InetSocketAddress("1.1.1.1", 53), 1500)
-                socket.close()
-                reachable = true
+                val url = java.net.URL("https://www.google.com/generate_204")
+                val connection = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 2500
+                    readTimeout = 2500
+                    instanceFollowRedirects = false
+                    requestMethod = "GET"
+                }
+                val code = connection.responseCode
+                connection.disconnect()
+                if (code == 204 || code in 200..299) {
+                    reachable = true
+                } else if (code in 300..399) {
+                    captiveRedirect = true
+                }
             } catch (_: Exception) {
                 try {
-                    val url = java.net.URL("https://www.google.com/generate_204")
-                    val connection = url.openConnection() as java.net.HttpURLConnection
-                    connection.connectTimeout = 1500
-                    connection.readTimeout = 1500
-                    connection.requestMethod = "GET"
-                    val code = connection.responseCode
-                    connection.disconnect()
-                    reachable = (code in 200..399)
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress("1.1.1.1", 53), 2000)
+                    }
+                    reachable = true
                 } catch (_: Exception) {
                     reachable = false
                 }
@@ -790,13 +860,133 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             _isInternetWorking.value = reachable
             if (reachable) {
                 _internetPing.value = elapsed
+                _connectivityDiagnosis.value = "ONLINE ($transportLabel • ${elapsed}ms)"
                 repository.insertLog(
                     TunnelLogEntity(
                         level = "SUCCESS",
-                        message = "Internet Connectivity: ONLINE (${elapsed}ms). All device apps & browsing operational with VPN Key."
+                        message = "Internet Connectivity: ONLINE via $transportLabel (${elapsed}ms)."
+                    )
+                )
+            } else {
+                _internetPing.value = null
+                _connectivityDiagnosis.value = when {
+                    captiveRedirect && isCellular -> "SIM_CAPTIVE_NO_MB"
+                    isCellular -> "SIM_BLOCKED_NO_MB"
+                    else -> "UPSTREAM_BLOCKED"
+                }
+                repository.insertLog(
+                    TunnelLogEntity(
+                        level = "ERROR",
+                        message = if (isCellular) {
+                            "SIM Data Blocked / No Active MB: সিম কোম্পানি সরাসরি ইন্টারনেট ব্লক করেছে বা এমবি শেষ। Payload ট্যাবে SNI/Proxy টেস্ট করে দেখুন কোন হোস্ট খোলা আছে।"
+                        } else {
+                            "Internet unreachable over $transportLabel (Firewall / Offline)."
+                        }
                     )
                 )
             }
+        }
+    }
+
+    /**
+     * Real network probe for SIM zero-rated SNI hosts (TLS SNI handshake on port 443)
+     * and optional external HTTP CONNECT proxy servers.
+     */
+    fun testSniAndProxyDiagnostic(
+        rawHost: String,
+        rawProxyHost: String = "",
+        proxyPort: Int = 8080
+    ) {
+        val cleanHost = rawHost.trim().removePrefix("https://").removePrefix("http://").substringBefore("/").substringBefore(":")
+        val cleanProxy = rawProxyHost.trim().substringBefore(":")
+        if (cleanHost.isBlank()) return
+
+        _isRunningSniDiagnostic.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val transport = when {
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "SIM 4G/5G"
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "WI-FI"
+                caps != null -> "ONLINE"
+                else -> "OFFLINE"
+            }
+
+            if (caps == null) {
+                val res = SniDiagnosticResult(
+                    host = cleanHost,
+                    transport = "OFFLINE",
+                    isOpen = false,
+                    latencyMs = null,
+                    detail = "সিম ডাটা বা Wi-Fi বন্ধ আছে। আগে Mobile Data অন করুন।"
+                )
+                _sniDiagnosticResult.value = res
+                _isRunningSniDiagnostic.value = false
+                return@launch
+            }
+
+            val start = System.currentTimeMillis()
+            val result = try {
+                if (cleanProxy.isNotBlank()) {
+                    Socket().use { sock ->
+                        sock.connect(InetSocketAddress(cleanProxy, proxyPort.coerceIn(1, 65535)), 3500)
+                        sock.soTimeout = 3500
+                        val req = "CONNECT $cleanHost:443 HTTP/1.1\r\nHost: $cleanHost:443\r\n\r\n"
+                        sock.getOutputStream().write(req.toByteArray())
+                        sock.getOutputStream().flush()
+                        val statusLine = sock.getInputStream().bufferedReader().readLine() ?: ""
+                        val ms = (System.currentTimeMillis() - start).toInt()
+                        val ok = statusLine.contains("200")
+                        SniDiagnosticResult(
+                            host = "$cleanHost via $cleanProxy:$proxyPort",
+                            transport = transport,
+                            isOpen = ok,
+                            latencyMs = ms,
+                            detail = if (ok) {
+                                "OPEN (${ms}ms) • প্রক্সি $cleanProxy সাড়া দিয়েছে ($statusLine)।"
+                            } else {
+                                "PROXY REJECTED ($statusLine) • এই প্রক্সি বা পোর্ট সাপোর্ট করছে না।"
+                            }
+                        )
+                    }
+                } else {
+                    val resolved = InetAddress.getByName(cleanHost)
+                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    (factory.createSocket() as SSLSocket).use { ssl ->
+                        ssl.connect(InetSocketAddress(resolved, 443), 3500)
+                        ssl.soTimeout = 3500
+                        val params = ssl.sslParameters
+                        params.serverNames = listOf(SNIHostName(cleanHost))
+                        ssl.sslParameters = params
+                        ssl.startHandshake()
+                        val ms = (System.currentTimeMillis() - start).toInt()
+                        SniDiagnosticResult(
+                            host = cleanHost,
+                            transport = transport,
+                            isOpen = true,
+                            latencyMs = ms,
+                            detail = "TLS SNI OPEN (${ms}ms) • আপনার নেটওয়ার্কে '$cleanHost' রিচেবল আছে! তবে ফ্রি ইন্টারনেটের জন্য একটি সক্রিয় বাইরের Proxy/VPN সার্ভার লাগবে।"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                SniDiagnosticResult(
+                    host = if (cleanProxy.isNotBlank()) "$cleanProxy:$proxyPort" else cleanHost,
+                    transport = transport,
+                    isOpen = false,
+                    latencyMs = null,
+                    detail = "BLOCKED / TIMEOUT (${e.javaClass.simpleName}) • সিম অপারেটর এই SNI/Proxy ব্লক করেছে অথবা আপনার সিমে active MB/ফ্রি-হোস্ট প্যাকেজ বন্ধ।"
+                )
+            }
+
+            _sniDiagnosticResult.value = result
+            _isRunningSniDiagnostic.value = false
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = if (result.isOpen) "SUCCESS" else "ERROR",
+                    message = "SNI Diagnostic [${result.host} on ${result.transport}]: ${result.detail}"
+                )
+            )
         }
     }
 
@@ -1459,6 +1649,52 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     fun toggleRemoteCameraTorch() {
         RemoteControlState.setCameraTorch(!RemoteControlState.remoteCameraTorch.value)
         LifelineRemoteService.syncCamera(app)
+    }
+
+    fun setMicStreamingToWeb(enabled: Boolean) {
+        if (enabled) {
+            if (!RemoteControlState.isWebServerRunning.value) {
+                startWebPortal()
+            }
+            val started = LifelineMicService.start(app)
+            viewModelScope.launch {
+                repository.insertLog(
+                    TunnelLogEntity(
+                        level = if (started) "SUCCESS" else "WARN",
+                        message = if (started) {
+                            "🎙️ Live Microphone Audio Stream to Web Portal ENABLED."
+                        } else {
+                            "🎙️ Could not start Live Microphone (check RECORD_AUDIO permission)."
+                        }
+                    )
+                )
+            }
+        } else {
+            LifelineMicService.stop(app)
+            viewModelScope.launch {
+                repository.insertLog(
+                    TunnelLogEntity(
+                        level = "INFO",
+                        message = "🎙️ Live Microphone Audio Stream stopped."
+                    )
+                )
+            }
+        }
+    }
+
+    fun setIntercomReceiveEnabled(enabled: Boolean) {
+        RemoteControlState.setIntercomReceiveEnabled(enabled)
+        if (!enabled) {
+            LifelineIntercomPlayer.stopImmediately()
+        }
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = if (enabled) "📢 Two-Way Web Intercom speaker ENABLED." else "🔇 Two-Way Web Intercom speaker muted."
+                )
+            )
+        }
     }
 
     fun setFullSmsSyncEnabled(enabled: Boolean) {
