@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0d1117" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="description" content="Lifeline Tunnel Multi-Device Remote Screen, Live Camera, Two-Way SMS, Call & Offline Mesh SOS Web Portal" />
+  <meta name="description" content="Lifeline Tunnel Multi-Device Cloud & LAN Remote Screen, Live Camera, Two-Way SMS, Call & Offline Mesh SOS Web Portal" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
@@ -41,7 +41,7 @@
     .container {
       max-width: 1380px;
       margin: 0 auto;
-      padding: 18px;
+      padding: 16px;
     }
 
     header {
@@ -59,7 +59,7 @@
 
     .brand h1 {
       font-family: var(--mono);
-      font-size: 1.22rem;
+      font-size: 1.18rem;
       color: var(--primary);
       letter-spacing: 1px;
     }
@@ -92,17 +92,46 @@
     }
     .dot.online { background: var(--primary); box-shadow: 0 0 10px var(--primary); }
     .dot.demo { background: var(--warning); box-shadow: 0 0 10px var(--warning); }
+    .dot.connecting { background: var(--secondary); box-shadow: 0 0 10px var(--secondary); }
     .dot.offline { background: var(--danger); }
 
-    .connect-bar {
-      display: grid;
-      grid-template-columns: 1.1fr 1.8fr 0.9fr auto auto;
-      gap: 10px;
-      padding: 14px 16px;
+    .connect-panel {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
+      padding: 14px 16px;
       margin-bottom: 14px;
+    }
+
+    .mode-switch {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+
+    .mode-pill {
+      padding: 7px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .mode-pill.active {
+      background: rgba(0, 230, 118, 0.14);
+      color: var(--primary);
+      border-color: var(--primary);
+    }
+
+    .connect-bar {
+      display: grid;
+      grid-template-columns: 1fr 1.8fr 0.9fr auto auto;
+      gap: 10px;
       align-items: end;
     }
 
@@ -155,7 +184,6 @@
     .btn-ghost { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
     .btn-mini { padding: 4px 8px; min-height: 28px; font-size: 0.74rem; border-radius: 6px; }
 
-    /* MULTI-DEVICE FLEET BAR */
     .fleet-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -177,7 +205,7 @@
       border-radius: 12px;
       padding: 10px 12px;
       min-width: 220px;
-      max-width: 290px;
+      max-width: 300px;
       flex: 1 1 220px;
       cursor: pointer;
       transition: border-color 0.15s ease, background 0.15s ease;
@@ -424,8 +452,8 @@
   <div class="container">
     <header>
       <div class="brand">
-        <h1>🛡️ LIFELINE TUNNEL • MULTI-DEVICE WEB CONSOLE</h1>
-        <p>একাধিক মোবাইল ডিভাইস যুক্ত করে রিমোট স্ক্রিন, ক্যামেরা, কল, SMS এবং Mesh SOS নিয়ন্ত্রণ করুন</p>
+        <h1>🛡️ LIFELINE TUNNEL • CLOUD &amp; LAN MULTI-DEVICE CONSOLE</h1>
+        <p>Vercel / PWABuilder (যেকোনো নেটওয়ার্ক) ও অফলাইন Wi-Fi থেকে রিমোট স্ক্রিন, ক্যামেরা, কল ও SMS কন্ট্রোল করুন</p>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <button class="btn-secondary" id="btnInstallPwa" style="display:none;" onclick="installPwa()">📲 Install PWA</button>
@@ -436,22 +464,30 @@
       </div>
     </header>
 
-    <!-- ADD / CONNECT DEVICE FORM -->
-    <div class="connect-bar">
-      <div>
-        <label class="field-label" for="deviceLabel">Device Name / Label (ঐচ্ছিক)</label>
-        <input id="deviceLabel" type="text" placeholder="যেমন: Phone 1 / Team Lead" />
+    <!-- ADD / CONNECT DEVICE PANEL -->
+    <div class="connect-panel">
+      <div class="mode-switch">
+        <button class="mode-pill active" id="modeCloudBtn" onclick="setConnectMode('cloud')">☁️ Cloud ID (Vercel / 4G-5G / Any Wi-Fi)</button>
+        <button class="mode-pill" id="modeLanBtn" onclick="setConnectMode('lan')">📶 Local Wi-Fi / Hotspot URL (Offline)</button>
+        <span style="font-size:0.75rem;color:var(--muted);margin-left:auto;">টিপস: ফোনের <b>Copy Quick Pair Code</b> (যেমন <code>LF-A1B2C3:123456</code>) সরাসরি পেস্ট করতে পারেন</span>
       </div>
-      <div>
-        <label class="field-label" for="serverUrl">Phone Server URL (অ্যাপের Remote ট্যাবের URL)</label>
-        <input id="serverUrl" type="url" placeholder="http://192.168.1.100:8765" />
+
+      <div class="connect-bar">
+        <div>
+          <label class="field-label" for="deviceLabel">Device Name (ঐচ্ছিক)</label>
+          <input id="deviceLabel" type="text" placeholder="যেমন: My Phone" />
+        </div>
+        <div>
+          <label class="field-label" id="targetLabel" for="serverTarget">Cloud Device ID বা Pair Code (ID:PIN)</label>
+          <input id="serverTarget" type="text" placeholder="LF-XXXXXX অথবা LF-XXXXXX:123456" oninput="handleSmartTargetInput()" />
+        </div>
+        <div>
+          <label class="field-label" for="pairingPin">6-Digit Pairing PIN</label>
+          <input id="pairingPin" type="text" maxlength="6" placeholder="123456" />
+        </div>
+        <button class="btn-primary" id="btnAddDevice" onclick="addAndConnectDevice()">➕ Add &amp; Connect</button>
+        <button class="btn-warning" id="btnDemo" onclick="toggleDemoFleet()">Demo Fleet (2)</button>
       </div>
-      <div>
-        <label class="field-label" for="pairingPin">6-Digit Pairing PIN</label>
-        <input id="pairingPin" type="password" maxlength="6" placeholder="123456" />
-      </div>
-      <button class="btn-primary" id="btnAddDevice" onclick="addAndConnectDevice()">➕ Add &amp; Connect</button>
-      <button class="btn-warning" id="btnDemo" onclick="toggleDemoFleet()">Demo Fleet (2)</button>
     </div>
 
     <!-- MULTI-DEVICE FLEET SWITCHER & BROADCAST -->
@@ -463,7 +499,7 @@
 
       <div class="fleet-grid" id="fleetGrid">
         <div style="font-size:0.82rem;color:var(--muted);padding:6px 0;">
-          কোনো ডিভাইস যুক্ত করা হয়নি। উপরে Phone URL ও 6-Digit PIN দিয়ে <b>➕ Add &amp; Connect</b> চাপুন (যত খুশি ফোন যোগ করতে পারবেন)।
+          কোনো ডিভাইস যুক্ত করা হয়নি। ফোনের <b>🌐 Remote</b> ট্যাবে <b>START WEB PORTAL SERVER</b> চালু করে উপরের বক্সে <b>Cloud ID ও 6-Digit PIN</b> দিয়ে <b>➕ Add &amp; Connect</b> চাপুন।
         </div>
       </div>
 
@@ -509,7 +545,8 @@
           </div>
 
           <div class="screen-toolbar" id="cameraToolbar" style="display:none;">
-            <button class="btn-secondary" style="flex:1" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip Cam</button>
+            <button class="btn-primary" style="flex:1" onclick="sendCmd('START_CAMERA_STREAM')">▶ Start Cam</button>
+            <button class="btn-secondary" style="flex:1" onclick="sendCmd('SWITCH_CAMERA_LENS')">🔄 Flip</button>
             <button class="btn-warning" style="flex:1" onclick="sendCmd('TOGGLE_CAMERA_TORCH')">🔦 Torch</button>
             <button class="btn-ghost" style="flex:1" onclick="downloadSnapshot()">📸 Snap</button>
             <button class="btn-danger" style="flex:1" onclick="sendCmd('STOP_CAMERA_STREAM')">⏹ Stop</button>
@@ -557,6 +594,14 @@
               <div class="metric-label">Live Call State</div>
               <div class="metric-val" id="mCallState">IDLE</div>
             </div>
+            <div class="metric-box">
+              <div class="metric-label">Battery &amp; 24/7</div>
+              <div class="metric-val" id="mBattery">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Mobile Network</div>
+              <div class="metric-val" id="mNetwork">--</div>
+            </div>
           </div>
 
           <div class="btn-row">
@@ -569,7 +614,6 @@
         </div>
 
         <div class="split-2">
-          <!-- SMS INBOX & TWO-WAY WEB MESSAGING -->
           <div class="card">
             <div class="card-header">
               <span class="card-title">✉️ SMS INBOX &amp; WEB REPLY</span>
@@ -589,7 +633,6 @@
             <div class="list-box" id="smsList" style="max-height:110px;">No emergency SMS signals yet.</div>
           </div>
 
-          <!-- CALL MONITOR, CALL LOG & REMOTE DIALER -->
           <div class="card">
             <div class="card-header">
               <span class="card-title">📞 CALLS, LOGS &amp; DIALER</span>
@@ -607,7 +650,6 @@
         </div>
 
         <div class="split-2">
-          <!-- FIND DEVICE & REMOTE BANNER -->
           <div class="card">
             <div class="card-header">
               <span class="card-title">🚨 DEVICE LOCATOR &amp; ALERT</span>
@@ -625,7 +667,6 @@
             </div>
           </div>
 
-          <!-- BLUETOOTH MESH SOS CONTROL -->
           <div class="card">
             <div class="card-header">
               <span class="card-title">📡 OFFLINE MESH SOS</span>
@@ -658,7 +699,6 @@
           </div>
         </div>
 
-        <!-- DISCOVERED MESH BEACONS & LOGS -->
         <div class="card">
           <div class="card-header">
             <span class="card-title">🛰️ NEARBY MESH BEACONS &amp; SYSTEM LOGS</span>
@@ -678,19 +718,27 @@
     </div>
 
     <p class="footer-note">
-      Lifeline Tunnel Multi-Device Remote Portal • Concurrent Browser &amp; Multi-Phone Fleet Control
+      Lifeline Tunnel Multi-Device Portal • E2E Encrypted Cloud WSS Relay (Vercel/4G) &amp; Offline Local Wi-Fi HTTP
     </p>
   </div>
 
   <script>
-    const STORAGE_KEY = "lifeline_device_fleet_v1";
-    let devices = []; // { id, label, url, pin, online, isDemo, status }
+    const STORAGE_KEY = "lifeline_device_fleet_v2";
+    const BROKERS = [
+      "wss://broker.emqx.io:8084/mqtt",
+      "wss://broker.hivemq.com:8884/mqtt"
+    ];
+    const VIEWER_ID = "Web_" + Math.random().toString(36).slice(2, 6).toUpperCase();
+
+    let connectMode = "cloud"; // "cloud" or "lan"
+    let devices = []; // { id, label, transport, target, pin, online, connecting, isDemo, status, lastSeen }
     let activeDeviceId = null;
     let feedMode = "screen"; // "screen" or "camera"
     let statusTimer = null;
     let visualTimer = null;
     let latestBlobUrl = null;
     let deferredInstallPrompt = null;
+    const cloudSessions = new Map(); // devId -> CloudSession
 
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
@@ -714,24 +762,383 @@
       });
     }
 
+    // --- CRYPTO HELPERS (AES-256-GCM + SHA-256 matching Android LifelineCloudRelay) ---
+    function bytesToBase64(bytes) {
+      let bin = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    function base64ToBytes(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    }
+
+    async function sha256Bytes(str) {
+      const enc = new TextEncoder().encode(str);
+      const buf = await crypto.subtle.digest("SHA-256", enc);
+      return new Uint8Array(buf);
+    }
+
+    async function deriveTopicRoot(deviceId, pin) {
+      const hash = await sha256Bytes(`${deviceId}:${pin}`);
+      const hex = Array.from(hash).map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 24);
+      return `lifeline/v1/${hex}`;
+    }
+
+    async function deriveAesKey(deviceId, pin) {
+      const raw = await sha256Bytes(`LIFELINE_E2E:${deviceId}:${pin}`);
+      return await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    }
+
+    async function encryptJson(obj, key) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const plain = new TextEncoder().encode(JSON.stringify(obj));
+      const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain));
+      return new TextEncoder().encode(JSON.stringify({
+        iv: bytesToBase64(iv),
+        ct: bytesToBase64(cipher)
+      }));
+    }
+
+    async function decryptBytes(bytes, key) {
+      const env = JSON.parse(new TextDecoder().decode(bytes));
+      const iv = base64ToBytes(env.iv);
+      const ct = base64ToBytes(env.ct);
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+      return JSON.parse(new TextDecoder().decode(plain));
+    }
+
+    // --- MINIMAL MQTT 3.1.1 OVER WEBSOCKET CLIENT ---
+    function writeVarLen(out, len) {
+      let x = len;
+      do {
+        let d = x % 128;
+        x = Math.floor(x / 128);
+        if (x > 0) d |= 0x80;
+        out.push(d);
+      } while (x > 0);
+    }
+
+    function buildMqttConnect(clientId) {
+      const cid = new TextEncoder().encode(clientId);
+      const body = [
+        0x00, 0x04, 77, 81, 84, 84, // "MQTT"
+        0x04, // Level 3.1.1
+        0x02, // Clean session
+        0x00, 0x1e, // KeepAlive 30s
+        (cid.length >> 8) & 0xff, cid.length & 0xff, ...cid
+      ];
+      const pkt = [0x10];
+      writeVarLen(pkt, body.length);
+      return new Uint8Array([...pkt, ...body]);
+    }
+
+    function buildMqttSubscribe(packetId, topics) {
+      const body = [(packetId >> 8) & 0xff, packetId & 0xff];
+      for (const t of topics) {
+        const tb = new TextEncoder().encode(t);
+        body.push((tb.length >> 8) & 0xff, tb.length & 0xff, ...tb, 0x00);
+      }
+      const pkt = [0x82];
+      writeVarLen(pkt, body.length);
+      return new Uint8Array([...pkt, ...body]);
+    }
+
+    function buildMqttPublish(topic, payloadBytes) {
+      const tb = new TextEncoder().encode(topic);
+      const bodyLen = 2 + tb.length + payloadBytes.length;
+      const pkt = [0x30];
+      writeVarLen(pkt, bodyLen);
+      const out = new Uint8Array(pkt.length + bodyLen);
+      out.set(pkt, 0);
+      let pos = pkt.length;
+      out[pos++] = (tb.length >> 8) & 0xff;
+      out[pos++] = tb.length & 0xff;
+      out.set(tb, pos);
+      pos += tb.length;
+      out.set(payloadBytes, pos);
+      return out;
+    }
+
+    class CloudSession {
+      constructor(dev) {
+        this.dev = dev;
+        this.ws = null;
+        this.ready = false;
+        this.closed = false;
+        this.brokerIdx = 0;
+        this.rxBuf = new Uint8Array(0);
+        this.topicRoot = null;
+        this.aesKey = null;
+        this.pingTimer = null;
+        this.reconnectTimer = null;
+        this.onFirstStatus = null;
+      }
+
+      async start() {
+        if (this.closed) return;
+        if (!window.crypto || !window.crypto.subtle) {
+          throw new Error("Cloud E2E Encryption requires HTTPS (Vercel/PWABuilder). For local HTTP, use Local Wi-Fi URL mode.");
+        }
+        this.topicRoot = await deriveTopicRoot(this.dev.target, this.dev.pin);
+        this.aesKey = await deriveAesKey(this.dev.target, this.dev.pin);
+        this.connectSocket();
+      }
+
+      connectSocket() {
+        if (this.closed) return;
+        const brokerUrl = BROKERS[this.brokerIdx % BROKERS.length];
+        this.brokerIdx++;
+        this.ready = false;
+        this.rxBuf = new Uint8Array(0);
+
+        const ws = new WebSocket(brokerUrl, "mqtt");
+        ws.binaryType = "arraybuffer";
+        this.ws = ws;
+
+        ws.onopen = () => {
+          const cid = `lf_web_${VIEWER_ID}_${Date.now() % 10000}`;
+          ws.send(buildMqttConnect(cid));
+        };
+
+        ws.onmessage = (ev) => {
+          const chunk = new Uint8Array(ev.data);
+          const merged = new Uint8Array(this.rxBuf.length + chunk.length);
+          merged.set(this.rxBuf, 0);
+          merged.set(chunk, this.rxBuf.length);
+          this.rxBuf = merged;
+          this.drainPackets();
+        };
+
+        ws.onclose = () => {
+          this.ready = false;
+          clearInterval(this.pingTimer);
+          if (!this.closed) {
+            this.reconnectTimer = setTimeout(() => this.connectSocket(), 2500);
+          }
+        };
+
+        ws.onerror = () => {
+          try { ws.close(); } catch (_) {}
+        };
+      }
+
+      drainPackets() {
+        let offset = 0;
+        const data = this.rxBuf;
+        while (offset + 2 <= data.length) {
+          let mult = 1, remLen = 0, lenBytes = 0, complete = false;
+          for (let i = 1; i <= 4; i++) {
+            if (offset + i >= data.length) break;
+            const b = data[offset + i];
+            remLen += (b & 127) * mult;
+            mult *= 128;
+            lenBytes++;
+            if ((b & 128) === 0) { complete = true; break; }
+          }
+          if (!complete) break;
+          const totalLen = 1 + lenBytes + remLen;
+          if (offset + totalLen > data.length) break;
+          const pkt = data.subarray(offset, offset + totalLen);
+          offset += totalLen;
+          this.handlePacket(pkt);
+        }
+        this.rxBuf = data.subarray(offset);
+      }
+
+      async handlePacket(pkt) {
+        const type = pkt[0] >> 4;
+        if (type === 2) { // CONNACK
+          if (pkt.length >= 4 && pkt[3] === 0) {
+            this.ready = true;
+            this.ws.send(buildMqttSubscribe(1, [
+              `${this.topicRoot}/status`,
+              `${this.topicRoot}/frame`
+            ]));
+            clearInterval(this.pingTimer);
+            this.pingTimer = setInterval(() => {
+              if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this.ws.send(new Uint8Array([0xc0, 0x00]));
+                this.sendCommand("VIEWER_PING", { feedMode });
+              }
+            }, 4000);
+            setTimeout(() => this.sendCommand("VIEWER_PING", { feedMode }), 150);
+          }
+        } else if (type === 3) { // PUBLISH
+          let idx = 1;
+          while (idx < pkt.length && (pkt[idx] & 0x80) !== 0) idx++;
+          idx++;
+          if (idx + 2 > pkt.length) return;
+          const tLen = (pkt[idx] << 8) | pkt[idx + 1];
+          const topic = new TextDecoder().decode(pkt.subarray(idx + 2, idx + 2 + tLen));
+          idx += 2 + tLen;
+          const qos = (pkt[0] >> 1) & 0x03;
+          if (qos > 0) idx += 2;
+          if (idx >= pkt.length) return;
+          const payload = pkt.subarray(idx);
+          try {
+            const obj = await decryptBytes(payload, this.aesKey);
+            if (topic.endsWith("/status")) {
+              this.dev.status = obj;
+              this.dev.online = true;
+              this.dev.connecting = false;
+              this.dev.lastSeen = Date.now();
+              if (!this.dev.label && obj.deviceName) {
+                this.dev.label = obj.deviceName;
+                saveDevices();
+              }
+              if (this.onFirstStatus) {
+                const cb = this.onFirstStatus;
+                this.onFirstStatus = null;
+                cb(obj);
+              }
+              renderFleet();
+              if (activeDeviceId === this.dev.id) {
+                renderStatus(obj, this.dev);
+              }
+            } else if (topic.endsWith("/frame")) {
+              if (activeDeviceId === this.dev.id && obj.mode === feedMode && obj.jpg) {
+                showBase64Jpeg(obj.jpg);
+              }
+            }
+          } catch (_) {
+            // Wrong PIN or unverified packet
+          }
+        }
+      }
+
+      async sendCommand(action, payload = {}) {
+        if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          return { ok: false, message: "Cloud relay still connecting..." };
+        }
+        const msg = {
+          action,
+          viewerId: VIEWER_ID,
+          feedMode,
+          ...payload
+        };
+        const enc = await encryptJson(msg, this.aesKey);
+        this.ws.send(buildMqttPublish(`${this.topicRoot}/cmd`, enc));
+        return { ok: true, message: `Sent ${action} via Cloud Relay` };
+      }
+
+      stop() {
+        this.closed = true;
+        this.ready = false;
+        clearInterval(this.pingTimer);
+        clearTimeout(this.reconnectTimer);
+        try { this.ws?.close(); } catch (_) {}
+      }
+    }
+
+    function ensureCloudSession(dev) {
+      if (dev.transport !== "cloud" || dev.isDemo) return null;
+      let sess = cloudSessions.get(dev.id);
+      if (!sess) {
+        sess = new CloudSession(dev);
+        cloudSessions.set(dev.id, sess);
+        sess.start().catch(err => showToast(err.message, true));
+      }
+      return sess;
+    }
+
+    function stopCloudSession(devId) {
+      const sess = cloudSessions.get(devId);
+      if (sess) {
+        sess.stop();
+        cloudSessions.delete(devId);
+      }
+    }
+
+    // --- UI & CONNECTION CONTROL ---
+    function setConnectMode(mode) {
+      connectMode = mode;
+      document.getElementById("modeCloudBtn").classList.toggle("active", mode === "cloud");
+      document.getElementById("modeLanBtn").classList.toggle("active", mode === "lan");
+      const label = document.getElementById("targetLabel");
+      const input = document.getElementById("serverTarget");
+      if (mode === "cloud") {
+        label.textContent = "Cloud Device ID বা Pair Code (ID:PIN)";
+        input.placeholder = "LF-XXXXXX অথবা LF-XXXXXX:123456";
+      } else {
+        label.textContent = "Local Phone URL (একই Wi-Fi / Hotspot)";
+        input.placeholder = "http://192.168.1.100:8765";
+      }
+    }
+
+    function handleSmartTargetInput() {
+      const raw = document.getElementById("serverTarget").value.trim();
+      if (/^LF-[A-Z0-9]+:[0-9]{6}$/i.test(raw)) {
+        const [idPart, pinPart] = raw.split(":");
+        document.getElementById("serverTarget").value = idPart.toUpperCase();
+        document.getElementById("pairingPin").value = pinPart;
+        setConnectMode("cloud");
+      } else if (/^https?:\/\//i.test(raw) || /^\d{1,3}\.\d{1,3}\./.test(raw)) {
+        if (connectMode !== "lan") setConnectMode("lan");
+      } else if (/^LF-/i.test(raw)) {
+        if (connectMode !== "cloud") setConnectMode("cloud");
+      }
+    }
+
     window.addEventListener("DOMContentLoaded", () => {
-      const urlInput = document.getElementById("serverUrl");
-      const pinInput = document.getElementById("pairingPin");
+      if (window.location.port === "8765") {
+        setConnectMode("lan");
+        document.getElementById("serverTarget").value = window.location.origin;
+      }
 
       loadSavedDevices();
-      if (window.location.port === "8765") {
-        urlInput.value = window.location.origin;
-      } else {
-        urlInput.value = localStorage.getItem("lifeline_remote_url") || "http://192.168.1.100:8765";
-      }
-      const savedPin = localStorage.getItem("lifeline_remote_pin");
-      if (savedPin) pinInput.value = savedPin;
-
       renderFleet();
-      if (devices.length > 0) {
-        pollAllDevices();
-      }
+      devices.forEach(d => {
+        if (d.transport === "cloud") ensureCloudSession(d);
+      });
+      if (devices.some(d => d.transport === "lan")) pollAllDevices();
       startPolling();
+
+      // Auto-pair via URL params: ?pair=LF-XXXXXX:123456 OR ?id=LF-XXXXXX&pin=123456
+      const params = new URLSearchParams(window.location.search);
+      const pairParam = params.get("pair");
+      const idParam = params.get("id");
+      const urlParam = params.get("url");
+      const pinParam = params.get("pin");
+      if (pairParam && pairParam.includes(":")) {
+        document.getElementById("serverTarget").value = pairParam;
+        handleSmartTargetInput();
+        addAndConnectDevice();
+      } else if (idParam && pinParam) {
+        setConnectMode("cloud");
+        document.getElementById("serverTarget").value = idParam.toUpperCase();
+        document.getElementById("pairingPin").value = pinParam;
+        addAndConnectDevice();
+      } else if (urlParam && pinParam) {
+        setConnectMode("lan");
+        document.getElementById("serverTarget").value = urlParam;
+        document.getElementById("pairingPin").value = pinParam;
+        addAndConnectDevice();
+      }
+
+      const instantWakeReconnect = () => {
+        devices.forEach(d => {
+          if (d.transport === "cloud" && !d.isDemo) {
+            const sess = ensureCloudSession(d);
+            if (sess && (!sess.ws || sess.ws.readyState !== WebSocket.OPEN)) {
+              sess.connectSocket();
+            } else if (sess && sess.ready) {
+              sess.sendCommand("VIEWER_PING", { feedMode });
+            }
+          }
+        });
+        pollAllDevices();
+      };
+      window.addEventListener("online", instantWakeReconnect);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") instantWakeReconnect();
+      });
     });
 
     function loadSavedDevices() {
@@ -743,11 +1150,14 @@
             devices = parsed.filter(d => !d.isDemo).map(d => ({
               id: d.id,
               label: d.label || "",
-              url: d.url,
+              transport: d.transport || (String(d.target || "").startsWith("http") ? "lan" : "cloud"),
+              target: d.target || d.url,
               pin: d.pin,
               online: false,
+              connecting: d.transport !== "lan",
               isDemo: false,
-              status: null
+              status: null,
+              lastSeen: 0
             }));
             if (devices.length > 0) activeDeviceId = devices[0].id;
           }
@@ -759,7 +1169,8 @@
       const persist = devices.filter(d => !d.isDemo).map(d => ({
         id: d.id,
         label: d.label,
-        url: d.url,
+        transport: d.transport,
+        target: d.target,
         pin: d.pin
       }));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(persist));
@@ -776,15 +1187,20 @@
       if (dev && dev.status) {
         renderStatus(dev.status, dev);
       }
+      clearVisualPreview();
       if (dev && !dev.isDemo) {
-        refreshVisualFeed();
-      } else {
-        clearVisualPreview();
+        if (dev.transport === "cloud") {
+          const sess = cloudSessions.get(dev.id);
+          sess?.sendCommand("VIEWER_PING", { feedMode });
+        } else {
+          refreshVisualFeed();
+        }
       }
     }
 
     function removeDevice(event, id) {
       event.stopPropagation();
+      stopCloudSession(id);
       devices = devices.filter(d => d.id !== id);
       if (activeDeviceId === id) {
         activeDeviceId = devices.length > 0 ? devices[0].id : null;
@@ -801,60 +1217,95 @@
     }
 
     async function addAndConnectDevice() {
+      handleSmartTargetInput();
       const labelInput = document.getElementById("deviceLabel").value.trim();
-      const url = document.getElementById("serverUrl").value.trim().replace(/\/+$/, "");
+      let target = document.getElementById("serverTarget").value.trim().replace(/\/+$/, "");
       const pin = document.getElementById("pairingPin").value.trim();
 
-      if (!url) return showToast("সার্ভার URL লিখুন (যেমন http://192.168.1.100:8765)", true);
-      if (pin.length < 4) return showToast("৬-ডিজিটের Pairing PIN লিখুন", true);
-
-      localStorage.setItem("lifeline_remote_url", url);
-      localStorage.setItem("lifeline_remote_pin", pin);
-
-      try {
-        const res = await fetch(`${url}/api/status`, {
-          headers: { "X-Lifeline-Pin": pin }
-        });
-        if (res.status === 401) {
-          return showToast("❌ ভুল Pairing PIN! ফোনের Remote ট্যাব থেকে সঠিক পিন দিন।", true);
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-
-        // Remove demo entries once real devices are added or keep alongside cleanly
-        const existing = devices.find(d => d.url === url && !d.isDemo);
-        if (existing) {
-          existing.pin = pin;
-          existing.label = labelInput || existing.label || data.deviceName || data.nodeId;
-          existing.online = true;
-          existing.status = data;
-          activeDeviceId = existing.id;
-        } else {
-          const newId = "dev_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
-          devices.push({
-            id: newId,
-            label: labelInput || data.deviceName || `Phone (${data.nodeId || devices.length + 1})`,
-            url,
-            pin,
-            online: true,
-            isDemo: false,
-            status: data
-          });
-          activeDeviceId = newId;
-        }
-
-        document.getElementById("deviceLabel").value = "";
-        saveDevices();
-        renderFleet();
-        renderStatus(data, getActiveDevice());
-        refreshVisualFeed();
-        showToast(`✅ যুক্ত হয়েছে: ${getActiveDevice().label} (মোট ${devices.length}টি ডিভাইস)`);
-      } catch (e) {
-        const mixedHint = (window.location.protocol === "https:" && url.startsWith("http://"))
-          ? ` | টিপস: HTTPS সাইট (Vercel/PWABuilder) থেকে HTTP ফোন IP ব্লক হতে পারে—Site Settings > Insecure Content 'Allow' করুন অথবা সরাসরি ${url} খুলুন।`
-          : " (ফোন ও ব্রাউজার একই Wi-Fi/Hotspot-এ আছে কিনা দেখুন)";
-        showToast(`সংযোগ ব্যর্থ: ${e.message}${mixedHint}`, true);
+      if (!target) {
+        return showToast("ফোনের Cloud ID (যেমন LF-XXXXXX) অথবা Local URL লিখুন।", true);
       }
+      if (pin.length < 4) {
+        return showToast("ফোনের Remote ট্যাব থেকে ৬-ডিজিটের Pairing PIN লিখুন।", true);
+      }
+
+      const isLan = connectMode === "lan" || /^https?:\/\//i.test(target) || /^\d{1,3}\.\d{1,3}\./.test(target);
+      if (isLan && !/^https?:\/\//i.test(target)) {
+        target = "http://" + target;
+      }
+      if (!isLan) {
+        target = target.toUpperCase();
+      }
+
+      if (isLan) {
+        try {
+          const res = await fetch(`${target}/api/status`, {
+            headers: { "X-Lifeline-Pin": pin }
+          });
+          if (res.status === 401) {
+            return showToast("❌ ভুল Pairing PIN! ফোনের Remote ট্যাব থেকে সঠিক পিন দিন।", true);
+          }
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          const dev = upsertDevice("lan", target, pin, labelInput || data.deviceName || `Phone (${data.nodeId})`, data, true);
+          showToast(`✅ LAN সংযোগ সফল: ${dev.label}`);
+          refreshVisualFeed();
+        } catch (e) {
+          const mixedHint = (window.location.protocol === "https:" && target.startsWith("http://"))
+            ? " | ⚠️ Vercel HTTPS থেকে HTTP LAN IP ব্রাউজার ব্লক করে—উপরে '☁️ Cloud ID' মোড ব্যবহার করুন অথবা ফোনে সরাসরি HTTP লিংক খুলুন!"
+            : " (ফোন ও ব্রাউজার একই Wi-Fi/Hotspot-এ আছে কিনা দেখুন)";
+          showToast(`LAN সংযোগ ব্যর্থ: ${e.message}${mixedHint}`, true);
+        }
+      } else {
+        const dev = upsertDevice("cloud", target, pin, labelInput || target, null, false);
+        dev.connecting = true;
+        renderFleet();
+        showToast(`☁️ Cloud Relay দিয়ে ${target} এর সাথে যুক্ত হচ্ছে...`);
+        stopCloudSession(dev.id);
+        const sess = ensureCloudSession(dev);
+        if (sess) {
+          let settled = false;
+          sess.onFirstStatus = (data) => {
+            settled = true;
+            showToast(`✅ Cloud সংযোগ সফল: ${dev.label || data.deviceName || target}!`);
+          };
+          setTimeout(() => {
+            if (!settled && !dev.online) {
+              showToast(`⏳ ${target} থেকে সাড়া পাওয়া যায়নি—ফোনে 'START WEB PORTAL SERVER' চালু ও সঠিক PIN আছে কিনা দেখুন।`, true);
+            }
+          }, 8000);
+        }
+      }
+      document.getElementById("deviceLabel").value = "";
+    }
+
+    function upsertDevice(transport, target, pin, label, statusData, onlineNow) {
+      let dev = devices.find(d => d.transport === transport && d.target === target && !d.isDemo);
+      if (dev) {
+        dev.pin = pin;
+        dev.label = label || dev.label;
+        dev.online = onlineNow;
+        if (statusData) dev.status = statusData;
+      } else {
+        dev = {
+          id: "dev_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+          label,
+          transport,
+          target,
+          pin,
+          online: onlineNow,
+          connecting: !onlineNow,
+          isDemo: false,
+          status: statusData,
+          lastSeen: onlineNow ? Date.now() : 0
+        };
+        devices.push(dev);
+      }
+      activeDeviceId = dev.id;
+      saveDevices();
+      renderFleet();
+      if (dev.status) renderStatus(dev.status, dev);
+      return dev;
     }
 
     function toggleDemoFleet() {
@@ -870,18 +1321,22 @@
       const demo1 = {
         id: "demo_1",
         label: "Demo Phone 1 (Rescue Lead)",
-        url: "demo://phone-1",
+        transport: "cloud",
+        target: "LF-DEMO01",
         pin: "000000",
         online: true,
+        connecting: false,
         isDemo: true,
         status: buildDemoPayload("LF-LEAD01", "Samsung Galaxy S24", true, false, 23.8103, 90.4125)
       };
       const demo2 = {
         id: "demo_2",
         label: "Demo Phone 2 (Field Scout)",
-        url: "demo://phone-2",
+        transport: "cloud",
+        target: "LF-DEMO02",
         pin: "000000",
         online: true,
+        connecting: false,
         isDemo: true,
         status: buildDemoPayload("LF-SCT02", "Google Pixel 8", false, true, 23.8140, 90.4190)
       };
@@ -897,6 +1352,11 @@
         nodeId,
         deviceName,
         connectedViewers: 2,
+        is24x7AlwaysOn: true,
+        batteryUnrestricted: true,
+        batteryLevel: 86,
+        isCharging: true,
+        networkTransport: "4G/5G DATA",
         vpnActive,
         vpnServer: "SG-BCP-NODE-1",
         protocol: "WIREGUARD",
@@ -932,7 +1392,7 @@
           { nodeId: "PEER-402", type: "MEDICAL", distanceMeters: 8.4, message: "Need medical supplies near gate 2" }
         ],
         logs: [
-          `[SUCCESS] ${deviceName} (${nodeId}) connected to Multi-Device Web Portal`,
+          `[SUCCESS] ${deviceName} (${nodeId}) connected via Cloud E2E Relay`,
           "[INFO] Camera, SMS & Call Bridge active"
         ]
       };
@@ -953,6 +1413,8 @@
         connDot.className = "dot online";
       } else if (onlineDevices.some(d => d.isDemo)) {
         connDot.className = "dot demo";
+      } else if (devices.some(d => d.connecting)) {
+        connDot.className = "dot connecting";
       } else {
         connDot.className = "dot";
       }
@@ -960,32 +1422,35 @@
       broadcastBar.style.display = devices.length >= 2 ? "flex" : "none";
 
       if (devices.length === 0) {
-        grid.innerHTML = `<div style="font-size:0.82rem;color:var(--muted);padding:6px 0;">কোনো ডিভাইস যুক্ত করা হয়নি। উপরে Phone URL ও 6-Digit PIN দিয়ে <b>➕ Add &amp; Connect</b> চাপুন (যত খুশি ফোন যোগ করতে পারবেন)।</div>`;
+        grid.innerHTML = `<div style="font-size:0.82rem;color:var(--muted);padding:6px 0;">কোনো ডিভাইস যুক্ত করা হয়নি। ফোনের <b>🌐 Remote</b> ট্যাবে <b>START WEB PORTAL SERVER</b> চালু করে উপরের বক্সে <b>Cloud ID ও 6-Digit PIN</b> দিয়ে <b>➕ Add &amp; Connect</b> চাপুন।</div>`;
         return;
       }
 
       grid.innerHTML = devices.map(d => {
         const isActive = d.id === activeDeviceId;
         const st = d.status || {};
-        const dotCls = d.isDemo ? "demo" : (d.online ? "online" : "offline");
+        const dotCls = d.isDemo ? "demo" : (d.online ? "online" : (d.connecting ? "connecting" : "offline"));
         const tags = [];
+        if (d.transport === "cloud" && !d.isDemo) tags.push("☁️24/7");
+        if (st.batteryLevel != null && st.batteryLevel >= 0) tags.push(`🔋${st.batteryLevel}%`);
         if (st.vpnActive) tags.push("🔑VPN");
         if (st.meshAdvertising) tags.push("🆘SOS");
         if (st.cameraStreaming) tags.push("📷CAM");
         if (st.screenSharingActive) tags.push("📱SCR");
         if (st.liveCallState && st.liveCallState !== "IDLE") tags.push("📞CALL");
+        const stateLabel = d.online ? (tags.join(" ") || "READY") : (d.connecting ? "CONNECTING..." : "OFFLINE");
         return `
           <div class="device-chip ${isActive ? "active" : ""}" onclick="selectDevice('${d.id}')">
             <div class="device-chip-top">
               <div class="device-chip-title">
                 <span class="dot ${dotCls}"></span>
-                <span>${escapeHtml(d.label || st.deviceName || "Phone")}</span>
+                <span>${escapeHtml(d.label || st.deviceName || d.target)}</span>
               </div>
               <button class="btn-ghost btn-mini" title="Remove device" onclick="removeDevice(event, '${d.id}')">✕</button>
             </div>
             <div class="device-chip-meta">
-              <span>${escapeHtml(st.nodeId || d.url.replace(/^https?:\/\//, ""))}</span>
-              <span>${escapeHtml(tags.join(" ") || (d.online ? "READY" : "OFFLINE"))}</span>
+              <span>${escapeHtml(d.target.replace(/^https?:\/\//, ""))}</span>
+              <span>${escapeHtml(stateLabel)}</span>
             </div>
           </div>
         `;
@@ -996,20 +1461,34 @@
       clearInterval(statusTimer);
       clearInterval(visualTimer);
       statusTimer = setInterval(pollAllDevices, 2500);
-      visualTimer = setInterval(refreshVisualFeed, 340);
+      visualTimer = setInterval(refreshVisualFeed, 350);
     }
 
     async function pollAllDevices() {
       if (devices.length === 0) return;
+      const now = Date.now();
       await Promise.all(devices.map(async (dev) => {
         if (dev.isDemo) return;
+        if (dev.transport === "cloud") {
+          const sess = ensureCloudSession(dev);
+          if (dev.online && dev.lastSeen && now - dev.lastSeen > 16000) {
+            dev.online = false;
+            dev.connecting = true;
+          }
+          if (sess && sess.ready) {
+            sess.sendCommand("VIEWER_PING", { feedMode });
+          }
+          return;
+        }
         try {
-          const res = await fetch(`${dev.url}/api/status`, {
+          const res = await fetch(`${dev.target}/api/status`, {
             headers: { "X-Lifeline-Pin": dev.pin }
           });
           if (res.ok) {
             dev.status = await res.json();
             dev.online = true;
+            dev.connecting = false;
+            dev.lastSeen = Date.now();
           } else {
             dev.online = false;
           }
@@ -1024,18 +1503,30 @@
       }
     }
 
+    function showBase64Jpeg(b64) {
+      const img = document.getElementById("liveFeedImg");
+      const ph = document.getElementById("feedPlaceholder");
+      img.src = "data:image/jpeg;base64," + b64;
+      img.style.display = "block";
+      ph.style.display = "none";
+    }
+
     async function refreshVisualFeed() {
       const dev = getActiveDevice();
       const img = document.getElementById("liveFeedImg");
       const ph = document.getElementById("feedPlaceholder");
       if (!dev || !dev.online || dev.isDemo) {
-        img.style.display = "none";
-        ph.style.display = "block";
+        clearVisualPreview();
+        return;
+      }
+      if (dev.transport === "cloud") {
+        const activeFeed = feedMode === "camera" ? dev.status?.cameraStreaming : dev.status?.screenSharingActive;
+        if (!activeFeed) clearVisualPreview();
         return;
       }
       const endpoint = feedMode === "camera" ? "/api/camera.jpg" : "/api/screen.jpg";
       try {
-        const res = await fetch(`${dev.url}${endpoint}?t=${Date.now()}`, {
+        const res = await fetch(`${dev.target}${endpoint}?t=${Date.now()}`, {
           headers: { "X-Lifeline-Pin": dev.pin }
         });
         if (res.status === 200) {
@@ -1047,8 +1538,7 @@
           img.style.display = "block";
           ph.style.display = "none";
         } else {
-          img.style.display = "none";
-          ph.style.display = "block";
+          clearVisualPreview();
         }
       } catch (_) {}
     }
@@ -1066,8 +1556,14 @@
       document.getElementById("cameraToolbar").style.display = mode === "camera" ? "flex" : "none";
       document.getElementById("feedHelpText").innerHTML = mode === "screen"
         ? 'মোবাইলের লাইভ স্ক্রিন দেখতে ফোনের অ্যাপে <b>🌐 Remote</b> ট্যাবে গিয়ে <b>"Start Screen Share"</b> চাপুন।'
-        : 'মোবাইলের লাইভ ক্যামেরা দেখতে ফোনের অ্যাপে <b>🌐 Remote</b> ট্যাবে গিয়ে <b>"Live Camera Stream"</b> চালু করুন।';
-      refreshVisualFeed();
+        : 'মোবাইলের লাইভ ক্যামেরা দেখতে নিচে <b>▶ Start Cam</b> চাপুন অথবা ফোনের Remote ট্যাবে <b>"Live Camera Stream"</b> অন করুন।';
+      clearVisualPreview();
+      const dev = getActiveDevice();
+      if (dev && dev.transport === "cloud") {
+        cloudSessions.get(dev.id)?.sendCommand("VIEWER_PING", { feedMode });
+      } else {
+        refreshVisualFeed();
+      }
     }
 
     async function sendCmdToDevice(dev, action, payload = {}) {
@@ -1078,10 +1574,15 @@
         if (action === "TRIGGER_FIND_SIREN") dev.status.sirenActive = true;
         if (action === "STOP_FIND_SIREN") dev.status.sirenActive = false;
         if (action === "STOP_SCREEN_SHARE") dev.status.screenSharingActive = false;
+        if (action === "START_CAMERA_STREAM") dev.status.cameraStreaming = true;
         if (action === "STOP_CAMERA_STREAM") dev.status.cameraStreaming = false;
         return { ok: true, message: `[DEMO ${dev.label}] ${action}` };
       }
-      const res = await fetch(`${dev.url}/api/command`, {
+      if (dev.transport === "cloud") {
+        const sess = ensureCloudSession(dev);
+        return await sess.sendCommand(action, payload);
+      }
+      const res = await fetch(`${dev.target}/api/command`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1098,7 +1599,7 @@
       try {
         const data = await sendCmdToDevice(dev, action, payload);
         showToast(data.message || `Executed ${action}`, !data.ok);
-        await pollAllDevices();
+        if (dev.transport === "lan") await pollAllDevices();
       } catch (e) {
         showToast("Command error: " + e.message, true);
       }
@@ -1115,7 +1616,7 @@
         } catch (_) {}
       }));
       await pollAllDevices();
-      showToast(`⚡ Broadcast ${action}: ${okCount}/${targets.length}টি ডিভাইসে সম্পন্ন হয়েছে!`);
+      showToast(`⚡ Broadcast ${action}: ${okCount}/${targets.length}টি ডিভাইসে পাঠানো হয়েছে!`);
     }
 
     function broadcastBannerAll() {
@@ -1192,13 +1693,13 @@
       box.textContent = msg;
       box.className = "toast show " + (isError ? "err" : "ok");
       clearTimeout(box._t);
-      box._t = setTimeout(() => { box.className = "toast"; }, 4500);
+      box._t = setTimeout(() => { box.className = "toast"; }, 5500);
     }
 
     function renderStatus(d, dev) {
       const titleName = dev ? (dev.label || d.deviceName || d.nodeId) : (d.deviceName || "DEVICE");
       document.getElementById("activeDeviceTitle").textContent = `📊 ${titleName}`;
-      document.getElementById("nodeBadge").textContent = `NODE: ${d.nodeId || "--"}`;
+      document.getElementById("nodeBadge").textContent = `ID: ${d.cloudDeviceId || d.nodeId || "--"}`;
       document.getElementById("mVpn").textContent = d.vpnActive ? `ACTIVE (${d.vpnServer || "VPN"})` : "STANDBY";
       document.getElementById("mVpn").style.color = d.vpnActive ? "var(--primary)" : "var(--muted)";
       document.getElementById("mPing").textContent = `${d.protocol || "WG"} • ${d.internetPing != null ? d.internetPing + "ms" : "--"}`;
@@ -1208,6 +1709,16 @@
       const mCall = document.getElementById("mCallState");
       mCall.textContent = callLabel;
       mCall.style.color = d.liveCallState && d.liveCallState !== "IDLE" ? "var(--danger)" : "var(--primary)";
+
+      const batEl = document.getElementById("mBattery");
+      const batPct = (d.batteryLevel != null && d.batteryLevel >= 0) ? `${d.batteryLevel}%${d.isCharging ? "⚡" : ""}` : "--";
+      const guardLabel = d.is24x7AlwaysOn ? (d.batteryUnrestricted ? "24/7 READY" : "24/7 ON") : "MANUAL";
+      batEl.textContent = `🔋 ${batPct} • ${guardLabel}`;
+      batEl.style.color = d.is24x7AlwaysOn ? "var(--primary)" : "var(--warning)";
+
+      const netEl = document.getElementById("mNetwork");
+      netEl.textContent = d.networkTransport || "ONLINE";
+      netEl.style.color = d.networkTransport === "OFFLINE" ? "var(--danger)" : "var(--secondary)";
 
       const feedBadge = document.getElementById("feedBadge");
       const activeVisual = feedMode === "camera" ? d.cameraStreaming : d.screenSharingActive;

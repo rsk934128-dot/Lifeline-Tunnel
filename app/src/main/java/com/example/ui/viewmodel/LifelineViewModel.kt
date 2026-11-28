@@ -86,7 +86,13 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     // Web Remote Portal & Screen Share States
     val isWebPortalRunning: StateFlow<Boolean> = RemoteControlState.isWebServerRunning
     val remoteServerUrl: StateFlow<String> = RemoteControlState.serverUrl
+    val localPortalUrls: StateFlow<List<String>> = RemoteControlState.localUrls
+    val cloudDeviceId: StateFlow<String> = RemoteControlState.cloudDeviceId
     val remotePairingPin: StateFlow<String> = RemoteControlState.pairingPin
+    val isCloudRelayEnabled: StateFlow<Boolean> = RemoteControlState.isCloudRelayEnabled
+    val cloudRelayStatus: StateFlow<String> = RemoteControlState.cloudRelayStatus
+    val isAlwaysOn24x7: StateFlow<Boolean> = RemoteControlState.isAlwaysOn24x7
+    val isBatteryOptimizationIgnored: StateFlow<Boolean> = RemoteControlState.isBatteryOptimizationIgnored
     val isScreenSharingActive: StateFlow<Boolean> = RemoteControlState.isScreenSharingActive
     val isCameraStreamingToWeb: StateFlow<Boolean> = RemoteControlState.isCameraStreamingToWeb
     val remoteCameraFacingBack: StateFlow<Boolean> = RemoteControlState.remoteCameraFacingBack
@@ -247,6 +253,8 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
         generateKeys()
 
+        RemoteControlState.init(application)
+
         // Sync repository defaults, load default selections, and check Quick Connect on Startup
         viewModelScope.launch {
             repository.initializeDefaultsIfEmpty()
@@ -264,6 +272,9 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             val isGuardEnabled = prefs.getBoolean("background_guard_enabled", false)
             if (isGuardEnabled) {
                 LifelineMeshService.setAlwaysOnGuard(application, true)
+            }
+            if (RemoteControlState.isAutoStartPortal(application)) {
+                LifelineRemoteService.start(application)
             }
 
             val savedServerId = prefs.getInt("last_used_server_id", -1)
@@ -1301,18 +1312,20 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     // --- WEB REMOTE PORTAL & CONSENTED SCREEN SHARE ---
 
     fun startWebPortal() {
+        RemoteControlState.setAutoStartPortal(app, true)
         LifelineRemoteService.start(app)
         viewModelScope.launch {
             repository.insertLog(
                 TunnelLogEntity(
                     level = "SUCCESS",
-                    message = "🌐 Web Remote Control Portal started at ${RemoteControlState.serverUrl.value}"
+                    message = "🌐 Web Remote Portal started • Cloud ID: ${RemoteControlState.cloudDeviceId.value} • LAN: ${RemoteControlState.serverUrl.value}"
                 )
             )
         }
     }
 
     fun stopWebPortal() {
+        RemoteControlState.setAutoStartPortal(app, false)
         LifelineRemoteService.stop(app)
         viewModelScope.launch {
             repository.insertLog(
@@ -1324,6 +1337,36 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setCloudRelayEnabled(enabled: Boolean) {
+        RemoteControlState.setCloudRelayEnabled(enabled)
+        if (RemoteControlState.isWebServerRunning.value) {
+            LifelineRemoteService.restartCloudRelay(app)
+        }
+    }
+
+    fun setAlwaysOn24x7(enabled: Boolean) {
+        RemoteControlState.setAutoStartPortal(app, enabled)
+        if (enabled && !RemoteControlState.isWebServerRunning.value) {
+            LifelineRemoteService.start(app)
+        }
+        viewModelScope.launch {
+            repository.insertLog(
+                TunnelLogEntity(
+                    level = "INFO",
+                    message = if (enabled) {
+                        "⚡ 24/7 Always-On Remote Access ENABLED (Auto-boot & WakeLock watchdog active)."
+                    } else {
+                        "24/7 Auto-Start & Watchdog paused."
+                    }
+                )
+            )
+        }
+    }
+
+    fun refreshBatteryOptimizationStatus() {
+        RemoteControlState.refreshBatteryOptimizationStatus(app)
+    }
+
     fun refreshWebPortalUrl() {
         RemoteControlState.refreshLocalIpUrl()
     }
@@ -1332,6 +1375,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         val newPin = RemoteControlState.regeneratePin()
         if (RemoteControlState.isWebServerRunning.value) {
             LifelineRemoteService.start(app)
+            LifelineRemoteService.restartCloudRelay(app)
         }
         viewModelScope.launch {
             repository.insertLog(
@@ -1380,6 +1424,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         if (enabled && !RemoteControlState.isWebServerRunning.value) {
             startWebPortal()
         }
+        LifelineRemoteService.syncCamera(app)
         viewModelScope.launch {
             repository.insertLog(
                 TunnelLogEntity(
@@ -1392,10 +1437,12 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleRemoteCameraLens() {
         RemoteControlState.setCameraFacingBack(!RemoteControlState.remoteCameraFacingBack.value)
+        LifelineRemoteService.syncCamera(app)
     }
 
     fun toggleRemoteCameraTorch() {
         RemoteControlState.setCameraTorch(!RemoteControlState.remoteCameraTorch.value)
+        LifelineRemoteService.syncCamera(app)
     }
 
     fun setFullSmsSyncEnabled(enabled: Boolean) {

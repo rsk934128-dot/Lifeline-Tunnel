@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.app.Activity
@@ -48,6 +49,8 @@ import android.content.pm.PackageManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.example.data.entity.EmergencyContactEntity
 import com.example.data.entity.PayloadConfigEntity
 import com.example.data.entity.ServerEntity
@@ -57,6 +60,8 @@ import com.example.ui.viewmodel.AiState
 import com.example.ui.viewmodel.ConnectionState
 import com.example.ui.viewmodel.LifelineViewModel
 import com.example.service.IncomingSmsDistressSignal
+import com.example.service.LifelineRemoteService
+import com.example.service.RemoteControlState
 import com.example.service.RemoteDeviceBridge
 import com.example.service.SmsTunnelManager
 import kotlinx.coroutines.delay
@@ -117,6 +122,7 @@ fun MainDashboard(viewModel: LifelineViewModel) {
     val isAlwaysOnGuardEnabled by viewModel.isAlwaysOnGuardEnabled.collectAsStateWithLifecycle()
     val isRemoteSirenActive by viewModel.isRemoteSirenActive.collectAsStateWithLifecycle()
     val remoteBannerMessage by viewModel.remoteBannerMessage.collectAsStateWithLifecycle()
+    val isWebPortalRunning by viewModel.isWebPortalRunning.collectAsStateWithLifecycle()
     val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
     val remoteCameraFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
     val remoteCameraTorch by viewModel.remoteCameraTorch.collectAsStateWithLifecycle()
@@ -141,15 +147,31 @@ fun MainDashboard(viewModel: LifelineViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val remoteCamExecutor = remember { Executors.newSingleThreadExecutor() }
     var remoteBoundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
-    DisposableEffect(Unit) {
-        onDispose { remoteCamExecutor.shutdown() }
+    var isAppForegrounded by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
-    DisposableEffect(isCameraStreamingToWeb, remoteCameraFacingBack, activeTab) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isAppForegrounded = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isAppForegrounded = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            remoteCamExecutor.shutdown()
+        }
+    }
+    DisposableEffect(isCameraStreamingToWeb, remoteCameraFacingBack, activeTab, isAppForegrounded) {
         val hasCamPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
-        if (isCameraStreamingToWeb && activeTab != "👁️ AI Vision" && hasCamPerm) {
+        if (isAppForegrounded && isCameraStreamingToWeb && activeTab != "👁️ AI Vision" && hasCamPerm) {
+            RemoteControlState.isUiCameraOwnerActive.set(true)
+            LifelineRemoteService.syncCamera(context)
             val future = ProcessCameraProvider.getInstance(context)
             future.addListener({
                 try {
@@ -166,6 +188,9 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                     cam.cameraControl.enableTorch(remoteCameraTorch)
                 } catch (_: Exception) {}
             }, ContextCompat.getMainExecutor(context))
+        } else if (!isAppForegrounded) {
+            RemoteControlState.isUiCameraOwnerActive.set(false)
+            LifelineRemoteService.syncCamera(context)
         }
         onDispose {
             remoteBoundCamera = null
@@ -173,6 +198,8 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                 try {
                     ProcessCameraProvider.getInstance(context).get().unbindAll()
                 } catch (_: Exception) {}
+                RemoteControlState.isUiCameraOwnerActive.set(false)
+                LifelineRemoteService.syncCamera(context)
             }
         }
     }
@@ -245,9 +272,63 @@ fun MainDashboard(viewModel: LifelineViewModel) {
         }
     }
 
+    BackHandler(enabled = activeTab != "🚀 Tunnel") {
+        activeTab = "🚀 Tunnel"
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = CyberBackground
+        containerColor = CyberBackground,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        bottomBar = {
+            NavigationBar(
+                containerColor = CyberSurface,
+                contentColor = CyberTextPrimary,
+                tonalElevation = 4.dp,
+                windowInsets = WindowInsets.navigationBars
+            ) {
+                val navItems = listOf(
+                    Triple("🚀 Tunnel", "Tunnel", Icons.Rounded.VpnKey),
+                    Triple("⚙️ Payload", "Payload", Icons.Rounded.Tune),
+                    Triple("🛡️ Trust", "Trust", Icons.Rounded.Security),
+                    Triple("🆘 SOS", "SOS", Icons.Rounded.Sos),
+                    Triple("👁️ AI Vision", "Vision", Icons.Rounded.Visibility),
+                    Triple("🌐 Remote", "Remote", Icons.Rounded.Language)
+                )
+                navItems.forEach { (tabKey, shortLabel, icon) ->
+                    val isSelected = activeTab == tabKey
+                    val tagSuffix = if (shortLabel == "Vision") "ai_vision" else shortLabel.lowercase()
+                    NavigationBarItem(
+                        selected = isSelected,
+                        onClick = { activeTab = tabKey },
+                        icon = {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = shortLabel,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = shortLabel,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = CyberBackground,
+                            selectedTextColor = CyberPrimary,
+                            indicatorColor = CyberPrimary,
+                            unselectedIconColor = CyberTextSecondary,
+                            unselectedTextColor = CyberTextMuted
+                        ),
+                        modifier = Modifier.testTag("tab_$tagSuffix")
+                    )
+                }
+            }
+        }
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -256,100 +337,60 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                     .padding(innerPadding)
                     .background(CyberBackground)
             ) {
-            // Header Bar
+            // Compact Top Header Bar (Leaves maximum viewport height for every tab)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
                         text = "LIFELINE TUNNEL",
                         style = TextStyle(
-                            fontSize = 20.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Black,
                             color = CyberPrimary,
-                            letterSpacing = 1.5.sp,
+                            letterSpacing = 1.2.sp,
                             fontFamily = FontFamily.Monospace
-                        )
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Secure Autonomous Gatekeeper Hub",
+                        text = if (connectionState == ConnectionState.CONNECTED) "🔑 VPN Active • Internet Ready" else "Autonomous Emergency & Remote Hub",
                         style = TextStyle(
-                            fontSize = 11.sp,
-                            color = CyberTextSecondary,
+                            fontSize = 10.sp,
+                            color = if (connectionState == ConnectionState.CONNECTED) CyberPrimary else CyberTextSecondary,
                             fontFamily = FontFamily.SansSerif
-                        )
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Zero-Knowledge & Power Mode Badges
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // VPN Key Status Badge (Chabi Logo)
-                    if (connectionState == ConnectionState.CONNECTED) {
+                // Compact Status Badges
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    if (isWebPortalRunning) {
                         Surface(
-                            color = CyberPrimary.copy(alpha = 0.2f),
+                            color = CyberSecondary.copy(alpha = 0.18f),
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, CyberPrimary),
-                            modifier = Modifier.clickable {
-                                Toast.makeText(
-                                    context,
-                                    "🔑 ভিপিএন চাবি লোগো স্ট্যাটাস বারে সক্রিয় (VPN Key Active)",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                            border = BorderStroke(1.dp, CyberSecondary.copy(alpha = 0.7f)),
+                            modifier = Modifier.clickable { activeTab = "🌐 Remote" }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VpnKey,
-                                    contentDescription = "VPN Key Active",
-                                    tint = CyberPrimary,
-                                    modifier = Modifier.size(12.dp)
-                                )
+                                Box(modifier = Modifier.size(6.dp).background(CyberPrimary, CircleShape))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "KEY 🔑 ACTIVE",
-                                    style = TextStyle(
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = CyberPrimary,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                )
-                            }
-                        }
-
-                        Surface(
-                            color = CyberSecondary.copy(alpha = 0.2f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, CyberSecondary),
-                            modifier = Modifier.clickable {
-                                viewModel.verifyInternetConnectivity()
-                                Toast.makeText(
-                                    context,
-                                    "🌐 ইন্টারনেট সম্পূর্ণ সচল ও কার্যক্ষম (Internet Online)",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Wifi,
-                                    contentDescription = "Internet Online",
-                                    tint = CyberSecondary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "NET ONLINE ✓",
+                                    text = "WEB ON",
                                     style = TextStyle(
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Black,
@@ -361,29 +402,30 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                         }
                     }
 
-                    if (batterySaverEnabled) {
+                    if (connectionState == ConnectionState.CONNECTED) {
                         Surface(
-                            color = CyberTertiary.copy(alpha = 0.15f),
+                            color = CyberPrimary.copy(alpha = 0.2f),
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, CyberTertiary.copy(alpha = 0.4f))
+                            border = BorderStroke(1.dp, CyberPrimary),
+                            modifier = Modifier.clickable { activeTab = "🚀 Tunnel" }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Eco,
-                                    contentDescription = "Low Power Mode",
-                                    tint = CyberTertiary,
-                                    modifier = Modifier.size(12.dp)
+                                    imageVector = Icons.Rounded.VpnKey,
+                                    contentDescription = "VPN Key Active",
+                                    tint = CyberPrimary,
+                                    modifier = Modifier.size(11.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
                                 Text(
-                                    text = "LOW POWER",
+                                    text = "KEY 🔑",
                                     style = TextStyle(
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = CyberTertiary,
+                                        color = CyberPrimary,
                                         fontFamily = FontFamily.Monospace
                                     )
                                 )
@@ -397,27 +439,16 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, CyberError.copy(alpha = 0.4f))
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GppMaybe,
-                                    contentDescription = "Kill Switch Armed",
-                                    tint = CyberError,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "KILL SWITCH",
-                                    style = TextStyle(
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = CyberError,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                )
-                            }
+                            Text(
+                                text = "KILL SW",
+                                style = TextStyle(
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = CyberError,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
                         }
                     }
 
@@ -438,20 +469,20 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                         }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = if (zeroKnowledge) Icons.Rounded.VerifiedUser else Icons.Rounded.PrivacyTip,
                                 contentDescription = "Zero Knowledge Status",
                                 tint = if (zeroKnowledge) CyberPrimary else CyberTextSecondary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = if (zeroKnowledge) "ZERO KNOWLEDGE" else "DIRECT MODE",
+                                text = if (zeroKnowledge) "ZK" else "DIRECT",
                                 style = TextStyle(
-                                    fontSize = 9.sp,
+                                    fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (zeroKnowledge) CyberPrimary else CyberTextSecondary,
                                     fontFamily = FontFamily.Monospace
@@ -508,21 +539,35 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                 }
             }
 
-            // Connection Main Control Panel
-            Card(
+            // Full-Height Active Tab Content Viewport
+            Box(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                colors = CardDefaults.cardColors(containerColor = CyberSurface),
-                border = BorderStroke(1.dp, CyberSurfaceVariant),
-                shape = RoundedCornerShape(16.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                when (activeTab) {
+                    "🚀 Tunnel" -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 16.dp)
+                        ) {
+                            // Connection Main Control Panel
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                colors = CardDefaults.cardColors(containerColor = CyberSurface),
+                                border = BorderStroke(1.dp, CyberSurfaceVariant),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
                     // One-Tap Connector Button with explicit labels
                     Box(
                         modifier = Modifier
@@ -1394,104 +1439,93 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                         }
                     }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Navigation Tabs Section (Custom Neon Pills)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val tabsList = listOf("🚀 Tunnel", "⚙️ Payload", "🛡️ Trust", "🆘 SOS", "👁️ AI Vision", "🌐 Remote")
-                tabsList.forEach { tab ->
-                    val isSelected = activeTab == tab
-                    Surface(
-                        onClick = { activeTab = tab },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) CyberSurfaceVariant else Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) CyberSecondary else CyberTextMuted.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.testTag("tab_${tab.split(" ")[1].lowercase()}")
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                TunnelView(
+                                    servers = servers,
+                                    selectedServer = selectedServer,
+                                    activeProtocol = activeProtocol,
+                                    logs = logs,
+                                    onServerSelect = { viewModel.setServer(it) },
+                                    onProtocolChange = { viewModel.setProtocol(it) },
+                                    onAddServerClick = { showAddServerDialog = true },
+                                    onDeleteServer = { viewModel.deleteServer(it) },
+                                    onClearLogs = { viewModel.clearLogTerminal() }
+                                )
+                            }
+                        }
+                    }
+                    "⚙️ Payload" -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
                     ) {
-                        Text(
-                            text = tab,
-                            style = TextStyle(
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) CyberSecondary else CyberTextSecondary
-                            ),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        PayloadRulesView(
+                            payloads = payloads,
+                            selectedPayload = selectedPayload,
+                            onPayloadSelect = { viewModel.setPayload(it) },
+                            onAddPayloadClick = { showAddPayloadDialog = true },
+                            onDeletePayload = { viewModel.deletePayload(it) }
                         )
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Scrollable Tab Viewports (Single Screen Architecture)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-            ) {
-                when (activeTab) {
-                    "🚀 Tunnel" -> TunnelView(
-                        servers = servers,
-                        selectedServer = selectedServer,
-                        activeProtocol = activeProtocol,
-                        logs = logs,
-                        onServerSelect = { viewModel.setServer(it) },
-                        onProtocolChange = { viewModel.setProtocol(it) },
-                        onAddServerClick = { showAddServerDialog = true },
-                        onDeleteServer = { viewModel.deleteServer(it) },
-                        onClearLogs = { viewModel.clearLogTerminal() }
-                    )
-                    "⚙️ Payload" -> PayloadRulesView(
-                        payloads = payloads,
-                        selectedPayload = selectedPayload,
-                        onPayloadSelect = { viewModel.setPayload(it) },
-                        onAddPayloadClick = { showAddPayloadDialog = true },
-                        onDeletePayload = { viewModel.deletePayload(it) }
-                    )
-                    "🛡️ Trust" -> TrustSecurityView(
-                        zeroKnowledge = zeroKnowledge,
-                        clientPublicKey = clientPublicKey,
-                        clientPrivateKey = clientPrivateKey,
-                        onGenerateNewKeys = { viewModel.generateKeys() },
-                        quickConnectOnStartup = quickConnectOnStartup,
-                        onQuickConnectChange = { viewModel.setQuickConnectOnStartup(it) },
-                        batterySaverEnabled = batterySaverEnabled,
-                        onBatterySaverChange = { viewModel.setBatterySaverEnabled(it) },
-                        killSwitchEnabled = killSwitchEnabled,
-                        onKillSwitchChange = { viewModel.setKillSwitchEnabled(it) },
-                        isAlwaysOnGuardEnabled = isAlwaysOnGuardEnabled,
-                        isBackgroundServiceRunning = isBackgroundServiceRunning,
-                        onAlwaysOnGuardChange = { enabled ->
-                            if (enabled) requestNotificationPermissionIfNeeded()
-                            viewModel.setAlwaysOnBackgroundGuard(enabled)
-                        }
-                    )
-                    "🆘 SOS" -> SOSLifelineView(
-                        contacts = contacts,
-                        aiState = aiState,
-                        onAddContactClick = { showAddContactDialog = true },
-                        onDeleteContact = { viewModel.deleteContact(it) },
-                        onAskAi = { viewModel.askAiCompanion(it) },
-                        onClearAi = { viewModel.clearAiResponse() },
-                        viewModel = viewModel
-                    )
-                    "👁️ AI Vision" -> AiVisionScreen(
-                        viewModel = viewModel,
-                        onNavigateToSos = { activeTab = "🆘 SOS" }
-                    )
-                    "🌐 Remote" -> RemoteControlScreen(
-                        viewModel = viewModel
-                    )
+                    "🛡️ Trust" -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        TrustSecurityView(
+                            zeroKnowledge = zeroKnowledge,
+                            clientPublicKey = clientPublicKey,
+                            clientPrivateKey = clientPrivateKey,
+                            onGenerateNewKeys = { viewModel.generateKeys() },
+                            quickConnectOnStartup = quickConnectOnStartup,
+                            onQuickConnectChange = { viewModel.setQuickConnectOnStartup(it) },
+                            batterySaverEnabled = batterySaverEnabled,
+                            onBatterySaverChange = { viewModel.setBatterySaverEnabled(it) },
+                            killSwitchEnabled = killSwitchEnabled,
+                            onKillSwitchChange = { viewModel.setKillSwitchEnabled(it) },
+                            isAlwaysOnGuardEnabled = isAlwaysOnGuardEnabled,
+                            isBackgroundServiceRunning = isBackgroundServiceRunning,
+                            onAlwaysOnGuardChange = { enabled ->
+                                if (enabled) requestNotificationPermissionIfNeeded()
+                                viewModel.setAlwaysOnBackgroundGuard(enabled)
+                            }
+                        )
+                    }
+                    "🆘 SOS" -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        SOSLifelineView(
+                            contacts = contacts,
+                            aiState = aiState,
+                            onAddContactClick = { showAddContactDialog = true },
+                            onDeleteContact = { viewModel.deleteContact(it) },
+                            onAskAi = { viewModel.askAiCompanion(it) },
+                            onClearAi = { viewModel.clearAiResponse() },
+                            viewModel = viewModel
+                        )
+                    }
+                    "👁️ AI Vision" -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        AiVisionScreen(
+                            viewModel = viewModel,
+                            onNavigateToSos = { activeTab = "🆘 SOS" }
+                        )
+                    }
+                    "🌐 Remote" -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        RemoteControlScreen(
+                            viewModel = viewModel
+                        )
+                    }
                 }
             }
 
@@ -2213,7 +2247,7 @@ fun TunnelView(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .height(180.dp)
                 .background(Color.Black, shape = RoundedCornerShape(8.dp))
                 .border(BorderStroke(1.dp, CyberSurfaceVariant), shape = RoundedCornerShape(8.dp))
                 .padding(8.dp)

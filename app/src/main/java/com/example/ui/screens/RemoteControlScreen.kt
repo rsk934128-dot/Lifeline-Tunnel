@@ -3,8 +3,11 @@ package com.example.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.LifelineViewModel
@@ -42,7 +48,13 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
 
     val isWebPortalRunning by viewModel.isWebPortalRunning.collectAsStateWithLifecycle()
     val serverUrl by viewModel.remoteServerUrl.collectAsStateWithLifecycle()
+    val localPortalUrls by viewModel.localPortalUrls.collectAsStateWithLifecycle()
+    val cloudDeviceId by viewModel.cloudDeviceId.collectAsStateWithLifecycle()
     val pairingPin by viewModel.remotePairingPin.collectAsStateWithLifecycle()
+    val isCloudRelayEnabled by viewModel.isCloudRelayEnabled.collectAsStateWithLifecycle()
+    val cloudRelayStatus by viewModel.cloudRelayStatus.collectAsStateWithLifecycle()
+    val isAlwaysOn24x7 by viewModel.isAlwaysOn24x7.collectAsStateWithLifecycle()
+    val isBatteryOptimizationIgnored by viewModel.isBatteryOptimizationIgnored.collectAsStateWithLifecycle()
     val isScreenSharingActive by viewModel.isScreenSharingActive.collectAsStateWithLifecycle()
     val isCameraStreamingToWeb by viewModel.isCameraStreamingToWeb.collectAsStateWithLifecycle()
     val remoteCameraFacingBack by viewModel.remoteCameraFacingBack.collectAsStateWithLifecycle()
@@ -56,6 +68,18 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
     val remoteBannerMessage by viewModel.remoteBannerMessage.collectAsStateWithLifecycle()
     val lastRemoteActivity by viewModel.lastRemoteActivity.collectAsStateWithLifecycle()
     val connectedWebClients by viewModel.connectedWebClients.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        viewModel.refreshBatteryOptimizationStatus()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshBatteryOptimizationStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -194,7 +218,111 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Server URL Box
+                    // Cloud Relay Card Box (Vercel / PWABuilder / 4G-5G / Any Wi-Fi)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CyberBackground, RoundedCornerShape(12.dp))
+                            .border(
+                                1.dp,
+                                if (cloudRelayStatus == "CONNECTED") CyberPrimary.copy(alpha = 0.5f) else CyberSurfaceVariant,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "☁️ CLOUD RELAY ID (VERCEL / 4G-5G)",
+                                    style = TextStyle(
+                                        fontSize = 9.sp,
+                                        color = CyberPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                                Text(
+                                    text = cloudDeviceId,
+                                    style = TextStyle(
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = CyberTextPrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 1.5.sp
+                                    ),
+                                    modifier = Modifier.testTag("cloud_device_id_text")
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    color = when (cloudRelayStatus) {
+                                        "CONNECTED" -> CyberPrimary.copy(alpha = 0.2f)
+                                        "CONNECTING", "RECONNECTING" -> CyberTertiary.copy(alpha = 0.2f)
+                                        else -> CyberSurfaceVariant
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = cloudRelayStatus,
+                                        style = TextStyle(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = when (cloudRelayStatus) {
+                                                "CONNECTED" -> CyberPrimary
+                                                "CONNECTING", "RECONNECTING" -> CyberTertiary
+                                                else -> CyberTextMuted
+                                            },
+                                            fontFamily = FontFamily.Monospace
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(cloudDeviceId))
+                                        Toast.makeText(context, "Cloud ID কপি হয়েছে: $cloudDeviceId", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("copy_cloud_id_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy Cloud Device ID",
+                                        tint = CyberPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Vercel / যেকোনো নেটওয়ার্ক থেকে E2E এনক্রিপ্টেড সংযোগ",
+                                style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = isCloudRelayEnabled,
+                                onCheckedChange = { viewModel.setCloudRelayEnabled(it) },
+                                modifier = Modifier.testTag("cloud_relay_switch")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Local Wi-Fi / Hotspot URL Box
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -206,7 +334,7 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "LOCAL WEB CONSOLE URL",
+                                text = "📶 SAME WI-FI / HOTSPOT URL (অফলাইন মোড)",
                                 style = TextStyle(
                                     fontSize = 9.sp,
                                     color = CyberTextMuted,
@@ -216,13 +344,23 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                             Text(
                                 text = serverUrl,
                                 style = TextStyle(
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = CyberSecondary,
                                     fontFamily = FontFamily.Monospace
                                 ),
                                 modifier = Modifier.testTag("remote_server_url_text")
                             )
+                            if (localPortalUrls.size > 1) {
+                                Text(
+                                    text = "Alt: ${localPortalUrls.drop(1).joinToString(" • ")}",
+                                    style = TextStyle(
+                                        fontSize = 9.sp,
+                                        color = CyberTextSecondary,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                            }
                         }
                         Row {
                             IconButton(
@@ -252,7 +390,7 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = "Copy Server URL",
-                                    tint = CyberPrimary
+                                    tint = CyberSecondary
                                 )
                             }
                         }
@@ -290,10 +428,30 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                     }
 
                     if (isWebPortalRunning) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val target = if (serverUrl.contains("127.0.0.1")) "http://127.0.0.1:8765" else serverUrl
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "ব্রাউজারে $target খুলুন", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_local_portal_browser_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open Portal in Browser", tint = CyberSecondary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("🌐 ফোনের ব্রাউজারে কনসোল খুলুন (LOCAL TEST)", color = CyberSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = if (connectedWebClients.isEmpty()) {
-                                "🖥️ কানেক্টেড ব্রাউজার/ডিভাইস: ০ (একাধিক ডিভাইস থেকে একসাথে যুক্ত হতে পারবেন)"
+                                "🖥️ সক্রিয় কানেক্টেড ডিভাইস: ০ (Cloud অথবা Wi-Fi থেকে যুক্ত হোন)"
                             } else {
                                 "🖥️ সক্রিয় কানেক্টেড ডিভাইস (${connectedWebClients.size}): ${connectedWebClients.joinToString(", ")}"
                             },
@@ -308,7 +466,118 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
             }
         }
 
-        // 2. 6-Digit Pairing PIN Security Card
+        // 1.5. 24/7 Always-On Access & Battery Unrestricted Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = CyberSurface),
+                border = BorderStroke(
+                    1.dp,
+                    if (isAlwaysOn24x7 && isBatteryOptimizationIgnored) CyberPrimary.copy(alpha = 0.6f) else CyberTertiary.copy(alpha = 0.5f)
+                ),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "⚡ 24/7 ALWAYS-ON REMOTE ACCESS",
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = CyberPrimary,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                            Text(
+                                text = "ফোন লক বা রিস্টার্ট হলেও ওয়েবসাইট থেকে সবসময় কানেক্ট থাকবে",
+                                style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary)
+                            )
+                        }
+                        Switch(
+                            checked = isAlwaysOn24x7,
+                            onCheckedChange = { viewModel.setAlwaysOn24x7(it) },
+                            modifier = Modifier.testTag("always_on_24x7_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = CyberSurfaceVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isBatteryOptimizationIgnored) {
+                                    "✅ BATTERY UNRESTRICTED (২৪/৭ সক্রিয়)"
+                                } else {
+                                    "⚠️ BATTERY SAVER ON (স্ক্রিন বন্ধে ডিসকানেক্ট হতে পারে)"
+                                },
+                                style = TextStyle(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isBatteryOptimizationIgnored) CyberPrimary else CyberTertiary,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                            Text(
+                                text = if (isBatteryOptimizationIgnored) {
+                                    "Doze মোডেও Cloud Relay ও SMS/Call সবসময় চালু থাকবে"
+                                } else {
+                                    "নিচের বাটনে চাপ দিয়ে Allow দিলে ব্যাকগ্রাউন্ডে কখনোই বন্ধ হবে না"
+                                },
+                                style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary)
+                            )
+                        }
+                    }
+
+                    if (!isBatteryOptimizationIgnored) {
+                        Button(
+                            onClick = {
+                                try {
+                                    val reqIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                    }
+                                    context.startActivity(reqIntent)
+                                } catch (_: Exception) {
+                                    try {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Settings > Apps > Lifeline > Battery > Unrestricted সেট করুন", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CyberTertiary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("battery_unrestricted_button")
+                        ) {
+                            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = "Allow Unrestricted Battery", tint = CyberBackground)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "ALLOW 24/7 UNRESTRICTED BATTERY",
+                                style = TextStyle(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = CyberBackground
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 6-Digit Pairing PIN & 1-Tap Pair Code Card
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -316,72 +585,99 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                 border = BorderStroke(1.dp, CyberTertiary.copy(alpha = 0.35f)),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "🔐 PAIRING SECURITY PIN",
-                            style = TextStyle(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = CyberTertiary,
-                                fontFamily = FontFamily.Monospace
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "🔐 PAIRING SECURITY PIN",
+                                style = TextStyle(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyberTertiary,
+                                    fontFamily = FontFamily.Monospace
+                                )
                             )
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = pairingPin,
-                            style = TextStyle(
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Black,
-                                color = CyberTextPrimary,
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 4.sp
-                            ),
-                            modifier = Modifier.testTag("remote_pairing_pin_text")
-                        )
-                        Text(
-                            text = "ওয়েবসাইটে লগইন করতে এই ৬-ডিজিটের পিন ব্যবহার করুন",
-                            style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary)
-                        )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = pairingPin,
+                                style = TextStyle(
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = CyberTextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = 4.sp
+                                ),
+                                modifier = Modifier.testTag("remote_pairing_pin_text")
+                            )
+                            Text(
+                                text = "ওয়েবসাইটে কানেক্ট করতে Cloud ID ও এই ৬-ডিজিট PIN দিন",
+                                style = TextStyle(fontSize = 10.sp, color = CyberTextSecondary)
+                            )
+                        }
+
+                        Row {
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(pairingPin))
+                                    Toast.makeText(context, "PIN কপি হয়েছে", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("copy_pin_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy Pairing PIN",
+                                    tint = CyberTertiary
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    viewModel.regenerateRemotePin()
+                                    Toast.makeText(context, "নতুন পিন তৈরি হয়েছে", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("regenerate_pin_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SyncLock,
+                                    contentDescription = "Regenerate PIN",
+                                    tint = CyberSecondary
+                                )
+                            }
+                        }
                     }
 
-                    Row {
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(pairingPin))
-                                Toast.makeText(context, "PIN কপি হয়েছে", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("copy_pin_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy Pairing PIN",
-                                tint = CyberTertiary
+                    Button(
+                        onClick = {
+                            val pairCode = "$cloudDeviceId:$pairingPin"
+                            clipboard.setText(AnnotatedString(pairCode))
+                            Toast.makeText(context, "Quick Pair Code কপি হয়েছে: $pairCode", Toast.LENGTH_LONG).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberTertiary.copy(alpha = 0.2f)),
+                        border = BorderStroke(1.dp, CyberTertiary.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("copy_quick_pair_code_button")
+                    ) {
+                        Icon(Icons.Rounded.QrCode2, contentDescription = "Copy Pair Code", tint = CyberTertiary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "⚡ COPY QUICK PAIR CODE ($cloudDeviceId:$pairingPin)",
+                            style = TextStyle(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace,
+                                color = CyberTertiary
                             )
-                        }
-                        IconButton(
-                            onClick = {
-                                viewModel.regenerateRemotePin()
-                                Toast.makeText(context, "নতুন পিন তৈরি হয়েছে", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("regenerate_pin_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SyncLock,
-                                contentDescription = "Regenerate PIN",
-                                tint = CyberSecondary
-                            )
-                        }
+                        )
                     }
                 }
             }
@@ -777,7 +1073,7 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                         )
                     )
                     Text(
-                        text = "১. 'START WEB PORTAL SERVER' চালু করুন।\n২. প্রয়োজন অনুযায়ী Screen Share, Live Camera, SMS Sync বা Call Sync সুইচ অন করুন।\n৩. ব্রাউজারে $serverUrl (বা GitHub Pages ওয়েবসাইট) খুলে ৬-ডিজিট PIN দিয়ে Connect করুন।",
+                        text = "১. 'START WEB PORTAL SERVER' চালু করুন (Cloud Relay: CONNECTED দেখাবে)।\n২. Vercel বা PWABuilder ওয়েবসাইটে গিয়ে 'Copy Quick Pair Code' ($cloudDeviceId:$pairingPin) পেস্ট করে Connect চাপুন (যেকোনো Wi-Fi বা 4G/5G থেকেই কানেক্ট হবে!)।\n৩. অফলাইনে একই Wi-Fi/Hotspot-এ থাকলে সরাসরি $serverUrl ব্রাউজারে খুলুন।",
                         style = TextStyle(fontSize = 11.sp, color = CyberTextSecondary, lineHeight = 16.sp)
                     )
                     if (!lastRemoteActivity.isNullOrBlank()) {

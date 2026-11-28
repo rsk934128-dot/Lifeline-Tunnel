@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,19 +11,37 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.telephony.TelephonyManager
 import android.util.Log
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import com.example.MainActivity
 import com.example.R
+import com.example.receiver.LifelineWatchdogReceiver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +58,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Embedded HTTP Web Control Portal server running in a Foreground Service.
@@ -52,6 +74,8 @@ class LifelineRemoteService : Service() {
         const val ACTION_START = "com.example.remote.START"
         const val ACTION_STOP = "com.example.remote.STOP"
         const val ACTION_STOP_SIREN = "com.example.remote.STOP_SIREN"
+        const val ACTION_RESTART_CLOUD = "com.example.remote.RESTART_CLOUD"
+        const val ACTION_SYNC_CAMERA = "com.example.remote.SYNC_CAMERA"
 
         private const val CHANNEL_ID = "lifeline_remote_portal_channel"
         private const val NOTIFICATION_ID = 2003
@@ -71,7 +95,28 @@ class LifelineRemoteService : Service() {
             }
         }
 
+        fun restartCloudRelay(context: Context) {
+            if (!RemoteControlState.isWebServerRunning.value) return
+            val intent = Intent(context, LifelineRemoteService::class.java).apply {
+                action = ACTION_RESTART_CLOUD
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {}
+        }
+
+        fun syncCamera(context: Context) {
+            if (!RemoteControlState.isWebServerRunning.value) return
+            val intent = Intent(context, LifelineRemoteService::class.java).apply {
+                action = ACTION_SYNC_CAMERA
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {}
+        }
+
         fun stop(context: Context) {
+            LifelineWatchdogReceiver.cancelWatchdog(context)
             val intent = Intent(context, LifelineRemoteService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -92,21 +137,55 @@ class LifelineRemoteService : Service() {
         }
     }
 
+    private class ServiceCameraLifecycleOwner : LifecycleOwner {
+        private val registry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = registry
+
+        fun moveToStarted() {
+            if (registry.currentState != Lifecycle.State.STARTED) {
+                registry.currentState = Lifecycle.State.STARTED
+            }
+        }
+
+        fun moveToStopped() {
+            if (registry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                registry.currentState = Lifecycle.State.CREATED
+            }
+        }
+
+        fun destroy() {
+            registry.currentState = Lifecycle.State.DESTROYED
+        }
+    }
+
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val cameraLifecycle = ServiceCameraLifecycleOwner()
+
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var cloudPublisherJob: Job? = null
+    private var cloudRelay: LifelineCloudRelay? = null
     private var cachedHtml: ByteArray? = null
     private var activeRingtone: Ringtone? = null
     private var phoneStateReceiver: BroadcastReceiver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var serviceBoundCamera: Camera? = null
+    private var isServiceCameraBound = false
 
     override fun onCreate() {
         super.onCreate()
+        RemoteControlState.init(applicationContext)
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                LifelineWatchdogReceiver.cancelWatchdog(applicationContext)
                 stopLocatorSiren()
                 stopServer()
                 try {
@@ -119,6 +198,15 @@ class LifelineRemoteService : Service() {
                 stopLocatorSiren()
                 return START_STICKY
             }
+            ACTION_RESTART_CLOUD -> {
+                startOrSyncCloudRelay()
+                updateForegroundNotification()
+                return START_STICKY
+            }
+            ACTION_SYNC_CAMERA -> {
+                syncServiceBackgroundCamera()
+                return START_STICKY
+            }
             ACTION_START, null -> {
                 startWebPortal()
                 return START_STICKY
@@ -127,8 +215,20 @@ class LifelineRemoteService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "System reported FGS timeout; scheduling watchdog revive.")
+        if (RemoteControlState.isAutoStartPortal(applicationContext)) {
+            LifelineWatchdogReceiver.scheduleImmediateRevive(applicationContext, 3000L)
+        }
+        stopServer()
+        stopSelf()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
-        Log.i(TAG, "App UI removed from recents; LifelineRemoteService stays active.")
+        Log.i(TAG, "App UI removed from recents; LifelineRemoteService stays active 24/7.")
+        if (RemoteControlState.isAutoStartPortal(applicationContext)) {
+            LifelineWatchdogReceiver.scheduleImmediateRevive(applicationContext, 1200L)
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -150,13 +250,21 @@ class LifelineRemoteService : Service() {
             Log.w(TAG, "startForeground non-fatal: ${e.message}")
         }
 
+        acquireKeepAliveLocks()
+        registerNetworkCallback()
         registerPhoneStateReceiver()
+        if (RemoteControlState.isAutoStartPortal(applicationContext)) {
+            LifelineWatchdogReceiver.schedulePeriodicWatchdog(applicationContext)
+        }
         if (RemoteControlState.isFullSmsSyncEnabled.value) {
             RemoteDeviceBridge.syncDeviceSmsInbox(applicationContext)
         }
         if (RemoteControlState.isCallSyncEnabled.value) {
             RemoteDeviceBridge.syncRecentCallLog(applicationContext)
         }
+
+        startOrSyncCloudRelay()
+        syncServiceBackgroundCamera()
 
         if (serverSocket != null && serverSocket?.isClosed == false) {
             RemoteControlState.setWebServerRunning(true)
@@ -171,8 +279,8 @@ class LifelineRemoteService : Service() {
                 }
                 serverSocket = socket
                 RemoteControlState.setWebServerRunning(true)
-                RemoteControlState.recordActivity("Web Portal started at $url")
-                Log.i(TAG, "Remote Web Portal listening on $url")
+                RemoteControlState.recordActivity("Portal active • Cloud ID: ${RemoteControlState.cloudDeviceId.value}")
+                Log.i(TAG, "Remote Web Portal listening on $url (Cloud ID: ${RemoteControlState.cloudDeviceId.value})")
 
                 while (isActive && !socket.isClosed) {
                     val client = try {
@@ -191,8 +299,90 @@ class LifelineRemoteService : Service() {
         }
     }
 
+    private fun startOrSyncCloudRelay() {
+        if (!RemoteControlState.isCloudRelayEnabled.value) {
+            cloudPublisherJob?.cancel()
+            cloudPublisherJob = null
+            cloudRelay?.stop()
+            return
+        }
+        if (cloudRelay == null) {
+            cloudRelay = LifelineCloudRelay(
+                scope = serviceScope,
+                onCommandReceived = { json ->
+                    handleCloudCommand(json)
+                },
+                onConnectedReady = {
+                    cloudRelay?.publishStatus(buildStatusJson())
+                }
+            )
+        }
+        cloudRelay?.restart()
+        startCloudPublisherLoop()
+    }
+
+    private fun startCloudPublisherLoop() {
+        cloudPublisherJob?.cancel()
+        cloudPublisherJob = serviceScope.launch {
+            var tick = 0
+            while (isActive && RemoteControlState.isCloudRelayEnabled.value) {
+                kotlinx.coroutines.delay(450L)
+                tick++
+                val relay = cloudRelay ?: continue
+                if (!relay.isConnected()) continue
+
+                val viewerActive = (System.currentTimeMillis() - RemoteControlState.lastCloudViewerPingAt.get()) < 15_000L
+                if (!viewerActive) {
+                    if (tick % 32 == 0) {
+                        relay.publishStatus(buildStatusJson())
+                    }
+                    continue
+                }
+
+                if (tick % 4 == 0) {
+                    relay.publishStatus(buildStatusJson())
+                }
+
+                val desiredFeed = RemoteControlState.activeCloudFeedMode.get()
+                if (desiredFeed == "camera" && RemoteControlState.isCameraStreamingToWeb.value) {
+                    RemoteControlState.latestCameraFrame.get()?.let { frame ->
+                        relay.publishFrame("camera", frame)
+                    }
+                } else if (desiredFeed == "screen" && RemoteControlState.isScreenSharingActive.value) {
+                    RemoteControlState.latestScreenFrame.get()?.let { frame ->
+                        relay.publishFrame("screen", frame)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleCloudCommand(json: JSONObject) {
+        val action = json.optString("action", "").uppercase()
+        val viewerId = json.optString("viewerId", "Web")
+        val feedMode = json.optString("feedMode", "")
+        if (feedMode == "screen" || feedMode == "camera") {
+            RemoteControlState.activeCloudFeedMode.set(feedMode)
+        }
+        RemoteControlState.lastCloudViewerPingAt.set(System.currentTimeMillis())
+        RemoteControlState.recordWebClient("Cloud:$viewerId")
+
+        if (action == "VIEWER_PING") {
+            cloudRelay?.publishStatus(buildStatusJson())
+            return
+        }
+        executeRemoteCommand(json.toString())
+        cloudRelay?.publishStatus(buildStatusJson())
+    }
+
     private fun stopServer() {
+        unbindServiceCamera()
+        unregisterNetworkCallback()
         unregisterPhoneStateReceiver()
+        releaseKeepAliveLocks()
+        cloudPublisherJob?.cancel()
+        cloudPublisherJob = null
+        cloudRelay?.stop()
         RemoteControlState.clearWebClients()
         RemoteControlState.setWebServerRunning(false)
         acceptJob?.cancel()
@@ -201,6 +391,148 @@ class LifelineRemoteService : Service() {
             serverSocket?.close()
         } catch (_: Exception) {}
         serverSocket = null
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireKeepAliveLocks() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Lifeline::RemotePortal24x7Lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WakeLock acquire non-fatal: ${e.message}")
+        }
+
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val lockType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(lockType, "Lifeline::RemoteWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WifiLock acquire non-fatal: ${e.message}")
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {}
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Exception) {}
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                RemoteControlState.refreshLocalIpUrl(RemoteControlState.DEFAULT_PORT)
+                updateForegroundNotification()
+                cloudRelay?.reconnectNow()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                RemoteControlState.refreshLocalIpUrl(RemoteControlState.DEFAULT_PORT)
+            }
+
+            override fun onLost(network: Network) {
+                RemoteControlState.refreshLocalIpUrl(RemoteControlState.DEFAULT_PORT)
+            }
+        }
+        try {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "registerNetworkCallback non-fatal: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        networkCallback?.let { cb ->
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {}
+        }
+        networkCallback = null
+    }
+
+    private fun syncServiceBackgroundCamera() {
+        mainHandler.post {
+            val shouldBind = RemoteControlState.isCameraStreamingToWeb.value &&
+                !RemoteControlState.isUiCameraOwnerActive.get() &&
+                ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+            if (!shouldBind) {
+                unbindServiceCameraImmediate()
+                return@post
+            }
+
+            try {
+                val future = ProcessCameraProvider.getInstance(applicationContext)
+                future.addListener({
+                    try {
+                        if (!RemoteControlState.isCameraStreamingToWeb.value || RemoteControlState.isUiCameraOwnerActive.get()) {
+                            return@addListener
+                        }
+                        val provider = future.get()
+                        provider.unbindAll()
+                        cameraLifecycle.moveToStarted()
+                        val selector = if (RemoteControlState.remoteCameraFacingBack.value) {
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        } else {
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        }
+                        val analyzer = RemoteDeviceBridge.buildCameraAnalysisUseCase(cameraExecutor)
+                        val cam = provider.bindToLifecycle(cameraLifecycle, selector, analyzer)
+                        serviceBoundCamera = cam
+                        isServiceCameraBound = true
+                        cam.cameraControl.enableTorch(RemoteControlState.remoteCameraTorch.value)
+                        Log.i(TAG, "Headless background CameraX bound inside LifelineRemoteService")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Headless CameraX bind skipped: ${e.message}")
+                    }
+                }, ContextCompat.getMainExecutor(applicationContext))
+            } catch (e: Exception) {
+                Log.w(TAG, "ProcessCameraProvider init failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun unbindServiceCamera() {
+        mainHandler.post { unbindServiceCameraImmediate() }
+    }
+
+    private fun unbindServiceCameraImmediate() {
+        if (!isServiceCameraBound) return
+        try {
+            serviceBoundCamera?.cameraControl?.enableTorch(false)
+            ProcessCameraProvider.getInstance(applicationContext).get().unbindAll()
+        } catch (_: Exception) {}
+        serviceBoundCamera = null
+        isServiceCameraBound = false
+        cameraLifecycle.moveToStopped()
     }
 
     private fun registerPhoneStateReceiver() {
@@ -439,6 +771,7 @@ class LifelineRemoteService : Service() {
                         else -> !RemoteControlState.remoteCameraFacingBack.value
                     }
                     RemoteControlState.setCameraFacingBack(nextBack)
+                    syncServiceBackgroundCamera()
                     resultMsg = "Camera lens switched to ${if (nextBack) "BACK" else "FRONT"}"
                 }
                 "TOGGLE_CAMERA_TORCH" -> {
@@ -448,10 +781,26 @@ class LifelineRemoteService : Service() {
                         else -> !RemoteControlState.remoteCameraTorch.value
                     }
                     RemoteControlState.setCameraTorch(nextTorch)
+                    mainHandler.post { serviceBoundCamera?.cameraControl?.enableTorch(nextTorch) }
                     resultMsg = "Camera flashlight ${if (nextTorch) "ON" else "OFF"}"
+                }
+                "START_CAMERA_STREAM" -> {
+                    val camGranted = ContextCompat.checkSelfPermission(
+                        applicationContext,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (camGranted) {
+                        RemoteControlState.setCameraStreamingToWeb(true)
+                        RemoteControlState.activeCloudFeedMode.set("camera")
+                        syncServiceBackgroundCamera()
+                        resultMsg = "Live camera stream enabled on phone"
+                    } else {
+                        resultMsg = "CAMERA permission required on phone (enable Live Camera toggle in Remote tab)"
+                    }
                 }
                 "STOP_CAMERA_STREAM" -> {
                     RemoteControlState.setCameraStreamingToWeb(false)
+                    syncServiceBackgroundCamera()
                     resultMsg = "Live camera stream stopped"
                 }
                 "SEND_NORMAL_SMS" -> {
@@ -459,9 +808,27 @@ class LifelineRemoteService : Service() {
                     resultMsg = msg
                 }
                 "REFRESH_SMS_AND_CALLS" -> {
+                    val smsOk = androidx.core.content.ContextCompat.checkSelfPermission(
+                        applicationContext,
+                        android.Manifest.permission.READ_SMS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val callOk = androidx.core.content.ContextCompat.checkSelfPermission(
+                        applicationContext,
+                        android.Manifest.permission.READ_CALL_LOG
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (smsOk && !RemoteControlState.isFullSmsSyncEnabled.value) {
+                        RemoteControlState.setFullSmsSyncEnabled(true)
+                    }
+                    if (callOk && !RemoteControlState.isCallSyncEnabled.value) {
+                        RemoteControlState.setCallSyncEnabled(true)
+                    }
                     RemoteDeviceBridge.syncDeviceSmsInbox(applicationContext)
                     RemoteDeviceBridge.syncRecentCallLog(applicationContext)
-                    resultMsg = "SMS inbox & Call logs refreshed"
+                    resultMsg = if (smsOk || callOk) {
+                        "SMS inbox & Call logs refreshed"
+                    } else {
+                        "Grant SMS / Call permissions in phone Remote tab first"
+                    }
                 }
                 "PLACE_PHONE_CALL" -> {
                     val (_, msg) = RemoteDeviceBridge.initiatePhoneCall(applicationContext, param)
@@ -550,6 +917,14 @@ class LifelineRemoteService : Service() {
 
         return JSONObject().apply {
             put("nodeId", mesh.myNodeId)
+            put("cloudDeviceId", RemoteControlState.cloudDeviceId.value)
+            put("cloudRelayStatus", RemoteControlState.cloudRelayStatus.value)
+            put("is24x7AlwaysOn", RemoteControlState.isAutoStartPortal(applicationContext))
+            put("batteryUnrestricted", RemoteControlState.refreshBatteryOptimizationStatus(applicationContext))
+            put("batteryLevel", getBatteryLevelPct())
+            put("isCharging", isDeviceCharging())
+            put("networkTransport", getActiveNetworkTransport())
+            put("serverTime", System.currentTimeMillis())
             put("deviceName", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}")
             put("connectedViewers", RemoteControlState.connectedWebClients.value.size)
             put("serverUrl", RemoteControlState.serverUrl.value)
@@ -584,6 +959,39 @@ class LifelineRemoteService : Service() {
             put("callLogs", callLogsJson)
             put("logs", logsJson)
         }.toString()
+    }
+
+    private fun getBatteryLevelPct(): Int {
+        return try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: -1
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    private fun isDeviceCharging(): Boolean {
+        return try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            bm?.isCharging == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getActiveNetworkTransport(): String {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return "UNKNOWN"
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "OFFLINE"
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WI-FI"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "4G/5G DATA"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+                else -> "ONLINE"
+            }
+        } catch (_: Exception) {
+            "UNKNOWN"
+        }
     }
 
     private fun startLocatorSiren() {
@@ -667,6 +1075,7 @@ class LifelineRemoteService : Service() {
             append("Content-Length: ${body.size}\r\n")
             append("Cache-Control: no-store, no-cache\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Private-Network: true\r\n")
             append("Access-Control-Allow-Headers: Content-Type, X-Lifeline-Pin\r\n")
             append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
             append("Connection: close\r\n\r\n")
@@ -681,20 +1090,31 @@ class LifelineRemoteService : Service() {
     override fun onDestroy() {
         stopLocatorSiren()
         stopServer()
+        mainHandler.post { cameraLifecycle.destroy() }
+        cameraExecutor.shutdown()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun updateForegroundNotification() {
+        try {
+            val url = RemoteControlState.refreshLocalIpUrl(RemoteControlState.DEFAULT_PORT)
+            val pin = RemoteControlState.pairingPin.value
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification(url, pin))
+        } catch (_: Exception) {}
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Lifeline Web Control Portal",
+                "Lifeline 24/7 Web Control Portal",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Runs the local web console for remote control & screen viewing"
+                description = "Keeps 24/7 encrypted web console & cloud relay active in background"
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
@@ -722,12 +1142,13 @@ class LifelineRemoteService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val cloudId = RemoteControlState.cloudDeviceId.value
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("🌐 Web Remote Portal Active")
-            .setContentText("$url • PIN: $pin")
+            .setContentTitle("🌐 24/7 Web Portal Active • $cloudId")
+            .setContentText("PIN: $pin • $url")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(contentPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop Portal", stopPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop 24/7", stopPending)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

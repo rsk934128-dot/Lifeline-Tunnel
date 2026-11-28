@@ -102,7 +102,11 @@ fun AiVisionScreen(
     var boundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
     val streamExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) {
-        onDispose { streamExecutor.shutdown() }
+        onDispose {
+            streamExecutor.shutdown()
+            com.example.service.RemoteControlState.isUiCameraOwnerActive.set(false)
+            com.example.service.LifelineRemoteService.syncCamera(context)
+        }
     }
 
     LaunchedEffect(remoteFacingBack) {
@@ -251,6 +255,8 @@ fun AiVisionScreen(
                                 imageCapture = capture
 
                                 try {
+                                    com.example.service.RemoteControlState.isUiCameraOwnerActive.set(true)
+                                    com.example.service.LifelineRemoteService.syncCamera(context)
                                     cameraProvider.unbindAll()
                                     val camera = if (isCameraStreamingToWeb) {
                                         val analyzer = RemoteDeviceBridge.buildCameraAnalysisUseCase(streamExecutor)
