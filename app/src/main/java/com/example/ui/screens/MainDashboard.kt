@@ -254,6 +254,10 @@ fun MainDashboard(viewModel: LifelineViewModel) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        requestNotificationPermissionIfNeeded()
+    }
+
     val onToggleConnect = {
         if (connectionState == ConnectionState.DISCONNECTED) {
             requestNotificationPermissionIfNeeded()

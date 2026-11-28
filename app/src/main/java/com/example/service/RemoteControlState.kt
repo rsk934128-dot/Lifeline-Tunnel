@@ -62,6 +62,7 @@ object RemoteControlState {
     private const val KEY_PORTAL_AUTO_START = "portal_auto_start"
     private const val KEY_SMS_SYNC_ENABLED = "sms_sync_enabled"
     private const val KEY_CALL_SYNC_ENABLED = "call_sync_enabled"
+    private const val KEY_CAMERA_STREAM_ENABLED = "camera_stream_enabled"
 
     private val random = SecureRandom()
     @Volatile
@@ -190,6 +191,10 @@ object RemoteControlState {
         if (prefs.getBoolean(KEY_CALL_SYNC_ENABLED, false) && callGranted) {
             _isCallSyncEnabled.value = true
         }
+        val camGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (prefs.getBoolean(KEY_CAMERA_STREAM_ENABLED, false) && camGranted) {
+            _isCameraStreamingToWeb.value = true
+        }
 
         refreshBatteryOptimizationStatus(ctx)
         refreshLocalIpUrl()
@@ -281,6 +286,8 @@ object RemoteControlState {
 
     fun setCameraStreamingToWeb(active: Boolean) {
         _isCameraStreamingToWeb.value = active
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean(KEY_CAMERA_STREAM_ENABLED, active)?.apply()
         if (!active) {
             latestCameraFrame.set(null)
             _remoteCameraTorch.value = false

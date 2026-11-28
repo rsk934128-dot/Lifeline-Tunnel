@@ -269,7 +269,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             val isKillSwitch = prefs.getBoolean("kill_switch_enabled", false)
             _killSwitchEnabled.value = isKillSwitch
 
-            val isGuardEnabled = prefs.getBoolean("background_guard_enabled", false)
+            val isGuardEnabled = prefs.getBoolean("background_guard_enabled", true)
             if (isGuardEnabled) {
                 LifelineMeshService.setAlwaysOnGuard(application, true)
             }
@@ -293,6 +293,8 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             val payloadToSelect = payloadList.find { it.id == savedPayloadId } ?: payloadList.find { it.isActive } ?: payloadList.firstOrNull()
             _selectedPayload.value = payloadToSelect
 
+            val wasVpnActive = prefs.getBoolean("vpn_should_be_active", false)
+
             // Restore active VPN state if service is already running in background
             if (LifelineVpnService.isVpnActive.value) {
                 _connectionState.value = ConnectionState.CONNECTED
@@ -300,11 +302,15 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
                 _isTrafficBlockedByKillSwitch.value = false
                 verifyInternetConnectivity()
                 startTrafficSimulation()
-            } else if (isQuickConnect && serverToSelect != null) {
+            } else if ((isQuickConnect || wasVpnActive) && serverToSelect != null) {
                 repository.insertLog(
                     TunnelLogEntity(
                         level = "SUCCESS",
-                        message = "Quick Connect on Startup active. Automatically initiating tunnel connection..."
+                        message = if (wasVpnActive) {
+                            "Restoring previous active VPN tunnel session automatically..."
+                        } else {
+                            "Quick Connect on Startup active. Automatically initiating tunnel connection..."
+                        }
                     )
                 )
                 startTunnel()
@@ -591,6 +597,12 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
             // Start Android VpnService to display the system Key icon (🔑) in the device status bar
             try {
+                app.getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("vpn_should_be_active", true)
+                    .putString("last_vpn_server_name", server.name)
+                    .putString("last_vpn_server_ip", server.ipAddress)
+                    .apply()
                 LifelineVpnService.start(getApplication(), server.name, server.ipAddress)
             } catch (e: Exception) {
                 // Non-fatal
@@ -617,6 +629,10 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
         // Stop Android VpnService to remove status bar Key icon
         try {
+            app.getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("vpn_should_be_active", false)
+                .apply()
             LifelineVpnService.stop(getApplication())
         } catch (e: Exception) {
             // Non-fatal

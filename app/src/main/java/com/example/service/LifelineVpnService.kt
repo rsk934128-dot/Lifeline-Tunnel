@@ -97,21 +97,39 @@ class LifelineVpnService : VpnService() {
         val serverIp = intent?.getStringExtra(EXTRA_SERVER_IP)
 
         when (action) {
-            ACTION_DISCONNECT -> terminateVpn()
+            ACTION_DISCONNECT -> {
+                setVpnDesiredState(false, serverName, serverIp)
+                terminateVpn()
+                return START_NOT_STICKY
+            }
             ACTION_CONNECT, null -> establishVpn(serverName, serverIp)
             else -> establishVpn(serverName, serverIp)
         }
         return START_STICKY
     }
 
+    private fun setVpnDesiredState(desired: Boolean, serverName: String, serverIp: String?) {
+        getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("vpn_should_be_active", desired)
+            .putString("last_vpn_server_name", serverName)
+            .apply {
+                if (!serverIp.isNullOrBlank()) putString("last_vpn_server_ip", serverIp)
+            }
+            .apply()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep VPN service running seamlessly even when user swipes the app away from Recents
         Log.i(TAG, "App UI removed from recents; LifelineVpnService stays active in background.")
+        if (getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE).getBoolean("vpn_should_be_active", false)) {
+            LifelineKeepAliveJobService.scheduleImmediateRevive(applicationContext, 1200L)
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     private fun establishVpn(serverName: String, serverIp: String?) {
         _activeServerName.value = serverName
+        setVpnDesiredState(true, serverName, serverIp)
         if (vpnInterface != null) {
             _isVpnActive.value = true
             return
@@ -215,6 +233,7 @@ class LifelineVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        setVpnDesiredState(false, _activeServerName.value, null)
         terminateVpn()
         super.onRevoke()
     }

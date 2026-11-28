@@ -573,6 +573,36 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                             )
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                context.startActivity(appSettingsIntent)
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Settings > Apps > Lifeline এ গিয়ে Autostart ও Unrestricted দিন", Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_app_autostart_settings_button")
+                    ) {
+                        Icon(Icons.Rounded.SettingsApplications, contentDescription = "App Autostart Settings", tint = CyberSecondary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "⚙️ APP INFO (AUTOSTART / BACKGROUND ALLOW)",
+                            style = TextStyle(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = CyberSecondary
+                            )
+                        )
+                    }
                 }
             }
         }

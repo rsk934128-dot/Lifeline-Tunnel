@@ -117,6 +117,11 @@ class LifelineMeshService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.i(TAG, "App swiped from Recents; LifelineMeshService remains active in background.")
+        val mesh = BluetoothMeshManager.getInstance(applicationContext)
+        if (_isAlwaysOnGuardEnabled.value || mesh.isAdvertisingActive.value || mesh.isScanningActive.value) {
+            LifelineKeepAliveJobService.scheduleImmediateRevive(applicationContext, 1200L)
+            com.example.receiver.LifelineWatchdogReceiver.scheduleImmediateRevive(applicationContext, 1200L)
+        }
         super.onTaskRemoved(rootIntent)
     }
 

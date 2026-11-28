@@ -37,6 +37,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
+        android:name=".LifelineApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -62,6 +63,7 @@
             android:name=".service.LifelineVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
@@ -74,6 +76,7 @@
         <service
             android:name=".service.LifelineMeshService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -93,7 +96,13 @@
         <service
             android:name=".service.LifelineScreenShareService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".service.LifelineKeepAliveJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
 
         <!-- GSM SMS Distress Signal Receiver (Offline Call & Alarm Trigger) -->
         <receiver

@@ -13,6 +13,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
@@ -175,6 +178,7 @@ class LifelineRemoteService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var serviceBoundCamera: Camera? = null
     private var isServiceCameraBound = false
+    private var backgroundLocationListener: LocationListener? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -219,6 +223,7 @@ class LifelineRemoteService : Service() {
         Log.w(TAG, "System reported FGS timeout; scheduling watchdog revive.")
         if (RemoteControlState.isAutoStartPortal(applicationContext)) {
             LifelineWatchdogReceiver.scheduleImmediateRevive(applicationContext, 3000L)
+            LifelineKeepAliveJobService.scheduleImmediateRevive(applicationContext, 3000L)
         }
         stopServer()
         stopSelf()
@@ -227,7 +232,8 @@ class LifelineRemoteService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.i(TAG, "App UI removed from recents; LifelineRemoteService stays active 24/7.")
         if (RemoteControlState.isAutoStartPortal(applicationContext)) {
-            LifelineWatchdogReceiver.scheduleImmediateRevive(applicationContext, 1200L)
+            LifelineWatchdogReceiver.scheduleImmediateRevive(applicationContext, 1000L)
+            LifelineKeepAliveJobService.scheduleImmediateRevive(applicationContext, 1200L)
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -253,8 +259,10 @@ class LifelineRemoteService : Service() {
         acquireKeepAliveLocks()
         registerNetworkCallback()
         registerPhoneStateReceiver()
+        startBackgroundGpsListener()
         if (RemoteControlState.isAutoStartPortal(applicationContext)) {
             LifelineWatchdogReceiver.schedulePeriodicWatchdog(applicationContext)
+            LifelineKeepAliveJobService.schedulePeriodic(applicationContext)
         }
         if (RemoteControlState.isFullSmsSyncEnabled.value) {
             RemoteDeviceBridge.syncDeviceSmsInbox(applicationContext)
@@ -377,6 +385,7 @@ class LifelineRemoteService : Service() {
 
     private fun stopServer() {
         unbindServiceCamera()
+        stopBackgroundGpsListener()
         unregisterNetworkCallback()
         unregisterPhoneStateReceiver()
         releaseKeepAliveLocks()
@@ -391,6 +400,59 @@ class LifelineRemoteService : Service() {
             serverSocket?.close()
         } catch (_: Exception) {}
         serverSocket = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBackgroundGpsListener() {
+        val fineOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarseOk = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fineOk && !coarseOk) return
+
+        mainHandler.post {
+            if (backgroundLocationListener != null) return@post
+            try {
+                val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return@post
+                val updateSnapshot: (Location) -> Unit = { loc ->
+                    val prev = RemoteControlState.latestTelemetry.get()
+                    RemoteControlState.latestTelemetry.set(
+                        prev.copy(latitude = loc.latitude, longitude = loc.longitude)
+                    )
+                }
+                val lastKnown = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                    .mapNotNull { provider -> try { lm.getLastKnownLocation(provider) } catch (_: Exception) { null } }
+                    .maxByOrNull { it.time }
+                lastKnown?.let(updateSnapshot)
+
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        updateSnapshot(location)
+                    }
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }
+                backgroundLocationListener = listener
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 30_000L, 15f, listener, Looper.getMainLooper())
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 45_000L, 30f, listener, Looper.getMainLooper())
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "startBackgroundGpsListener non-fatal: ${e.message}")
+            }
+        }
+    }
+
+    private fun stopBackgroundGpsListener() {
+        mainHandler.post {
+            backgroundLocationListener?.let { listener ->
+                try {
+                    val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                    lm?.removeUpdates(listener)
+                } catch (_: Exception) {}
+            }
+            backgroundLocationListener = null
+        }
     }
 
     @SuppressLint("WakelockTimeout")

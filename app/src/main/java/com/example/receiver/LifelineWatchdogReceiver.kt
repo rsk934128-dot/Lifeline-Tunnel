@@ -5,14 +5,18 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
 import android.os.SystemClock
 import android.util.Log
+import com.example.service.LifelineKeepAliveJobService
+import com.example.service.LifelineMeshService
 import com.example.service.LifelineRemoteService
+import com.example.service.LifelineVpnService
 import com.example.service.RemoteControlState
 
 /**
  * Self-healing 24/7 watchdog receiver triggered if the app task is swiped away
- * or on periodic keep-alive checks to ensure LifelineRemoteService stays reachable.
+ * or on periodic keep-alive checks to ensure Lifeline services stay reachable.
  */
 class LifelineWatchdogReceiver : BroadcastReceiver() {
     companion object {
@@ -67,6 +71,7 @@ class LifelineWatchdogReceiver : BroadcastReceiver() {
         }
 
         fun cancelWatchdog(context: Context) {
+            LifelineKeepAliveJobService.cancelAll(context)
             try {
                 val alarmMgr = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 for (req in listOf(REQ_IMMEDIATE, REQ_PERIODIC)) {
@@ -90,11 +95,27 @@ class LifelineWatchdogReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         RemoteControlState.init(context)
+        val settings = context.getSharedPreferences("lifeline_settings", Context.MODE_PRIVATE)
+
         if (RemoteControlState.isAutoStartPortal(context)) {
             if (!RemoteControlState.isWebServerRunning.value || RemoteControlState.cloudRelayStatus.value != "CONNECTED") {
                 Log.i(TAG, "Watchdog reviving LifelineRemoteService for 24/7 web access...")
                 LifelineRemoteService.start(context)
             }
+        }
+
+        if (settings.getBoolean("background_guard_enabled", true) && !LifelineMeshService.isBackgroundServiceRunning.value) {
+            LifelineMeshService.setAlwaysOnGuard(context, true)
+        }
+
+        if (settings.getBoolean("vpn_should_be_active", false) && !LifelineVpnService.isVpnActive.value) {
+            try {
+                if (VpnService.prepare(context) == null) {
+                    val serverName = settings.getString("last_vpn_server_name", "Global Gateway") ?: "Global Gateway"
+                    val serverIp = settings.getString("last_vpn_server_ip", null)
+                    LifelineVpnService.start(context, serverName, serverIp)
+                }
+            } catch (_: Exception) {}
         }
     }
 }
