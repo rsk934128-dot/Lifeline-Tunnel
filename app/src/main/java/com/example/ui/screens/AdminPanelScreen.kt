@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.service.RemoteControlState
+import com.example.ui.components.TelemetryChartsCard
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ConnectionState
 import com.example.ui.viewmodel.LifelineViewModel
@@ -80,6 +81,10 @@ fun AdminPanelScreen(
     val isMeshAdvertising by viewModel.isMeshAdvertising.collectAsStateWithLifecycle()
     val discoveredBeacons by viewModel.discoveredMeshBeacons.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
+    val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
+    val batteryLevelPct by viewModel.batteryLevelPct.collectAsStateWithLifecycle()
+    val isDeviceCharging by viewModel.isDeviceCharging.collectAsStateWithLifecycle()
+    val batteryDischargeRate by viewModel.batteryDischargeRatePctPerHr.collectAsStateWithLifecycle()
 
     var revealPin by remember { mutableStateOf(false) }
 
@@ -186,13 +191,7 @@ fun AdminPanelScreen(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+        val credentialsCard: @Composable () -> Unit = {
             // 1. Hero Credentials & Active Sessions Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -407,8 +406,11 @@ fun AdminPanelScreen(
                     }
                 }
             }
+        }
 
-            // 2. 4-Tile KPI Overview Grid
+        val kpiOverviewGrid: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 2. 4-Tile KPI Overview Grid
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -451,7 +453,22 @@ fun AdminPanelScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+            }
+        }
 
+        val telemetryChartsSection: @Composable () -> Unit = {
+            TelemetryChartsCard(
+                activeDeviceLabel = viewModel.activeDeviceLabel,
+                telemetryHistory = telemetryHistory,
+                batteryLevelPct = batteryLevelPct,
+                isCharging = isDeviceCharging,
+                dischargeRatePctPerHr = batteryDischargeRate,
+                downloadSpeedText = downloadSpeed,
+                uploadSpeedText = uploadSpeed
+            )
+        }
+
+        val governanceCard: @Composable () -> Unit = {
             // 3. Master Security & Service Governance Controls
             Card(
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -597,7 +614,9 @@ fun AdminPanelScreen(
                     }
                 }
             }
+        }
 
+        val capabilityMatrixCard: @Composable () -> Unit = {
             // 4. Remote Capability & Privacy Matrix
             Card(
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -685,7 +704,9 @@ fun AdminPanelScreen(
                     }
                 }
             }
+        }
 
+        val auditTimelineCard: @Composable () -> Unit = {
             // 5. Live Audit & Activity Timeline
             Card(
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -787,6 +808,58 @@ fun AdminPanelScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWideLayout = maxWidth >= 700.dp
+            if (isWideLayout) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // LEFT COLUMN: Credentials, Governance & Capability Matrix
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        credentialsCard()
+                        governanceCard()
+                        capabilityMatrixCard()
+                    }
+                    // RIGHT COLUMN: Active Device KPIs, Telemetry Charts & Audit Timeline
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        kpiOverviewGrid()
+                        telemetryChartsSection()
+                        auditTimelineCard()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    kpiOverviewGrid()
+                    telemetryChartsSection()
+                    credentialsCard()
+                    governanceCard()
+                    capabilityMatrixCard()
+                    auditTimelineCard()
                 }
             }
         }

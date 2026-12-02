@@ -163,6 +163,9 @@ class LifelineRemoteService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var backgroundLocationListener: LocationListener? = null
+    private var lastBatterySamplePct: Int = -1
+    private var lastBatterySampleAtMs: Long = 0L
+    private var emaDischargeRatePctPerHr: Double? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -1128,10 +1131,14 @@ class LifelineRemoteService : Service() {
             put("cloudDeviceId", RemoteControlState.cloudDeviceId.value)
             put("cloudRelayStatus", RemoteControlState.cloudRelayStatus.value)
             put("cloudRelayLatencyMs", RemoteControlState.cloudRelayLatencyMs.value ?: JSONObject.NULL)
+            val batteryPct = getBatteryLevelPct()
+            val charging = isDeviceCharging()
+            val dischargeRate = getAverageDischargeRatePctPerHr(batteryPct, charging)
             put("is24x7AlwaysOn", RemoteControlState.isAutoStartPortal(applicationContext))
             put("batteryUnrestricted", RemoteControlState.refreshBatteryOptimizationStatus(applicationContext))
-            put("batteryLevel", getBatteryLevelPct())
-            put("isCharging", isDeviceCharging())
+            put("batteryLevel", batteryPct)
+            put("isCharging", charging)
+            put("batteryDischargeRatePctPerHr", dischargeRate ?: JSONObject.NULL)
             put("networkTransport", getActiveNetworkTransport())
             put("serverTime", System.currentTimeMillis())
             put("deviceName", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}")
@@ -1218,6 +1225,59 @@ class LifelineRemoteService : Service() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    @Synchronized
+    private fun getAverageDischargeRatePctPerHr(batteryPct: Int, isCharging: Boolean): Double? {
+        if (batteryPct !in 1..100) return null
+        val now = System.currentTimeMillis()
+
+        if (isCharging) {
+            lastBatterySamplePct = -1
+            lastBatterySampleAtMs = 0L
+            return emaDischargeRatePctPerHr
+        }
+
+        if (lastBatterySamplePct < 0) {
+            lastBatterySamplePct = batteryPct
+            lastBatterySampleAtMs = now
+        } else if (batteryPct < lastBatterySamplePct) {
+            val elapsedHrs = (now - lastBatterySampleAtMs) / 3_600_000.0
+            if (elapsedHrs >= (30.0 / 3600.0)) {
+                val instantRate = ((lastBatterySamplePct - batteryPct) / elapsedHrs).coerceIn(0.5, 65.0)
+                emaDischargeRatePctPerHr = emaDischargeRatePctPerHr?.let { prev ->
+                    (0.4 * instantRate) + (0.6 * prev)
+                } ?: instantRate
+                lastBatterySamplePct = batteryPct
+                lastBatterySampleAtMs = now
+            }
+        } else if (batteryPct > lastBatterySamplePct) {
+            lastBatterySamplePct = batteryPct
+            lastBatterySampleAtMs = now
+        }
+
+        val hwRate = try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val currentMicroA = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
+            val chargeCounterMicroAh = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: Int.MIN_VALUE
+            if (currentMicroA != Int.MIN_VALUE && chargeCounterMicroAh > 0) {
+                val absCurrent = kotlin.math.abs(currentMicroA.toLong())
+                if (absCurrent in 20_000L..5_000_000L) {
+                    val estFullCapacityUah = chargeCounterMicroAh.toDouble() / (batteryPct / 100.0)
+                    val rate = (absCurrent.toDouble() / estFullCapacityUah) * 100.0
+                    if (rate in 0.5..65.0) rate else null
+                } else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        val combined = when {
+            emaDischargeRatePctPerHr != null && hwRate != null -> (emaDischargeRatePctPerHr!! * 0.65) + (hwRate * 0.35)
+            emaDischargeRatePctPerHr != null -> emaDischargeRatePctPerHr
+            else -> hwRate
+        }
+        return combined?.let { kotlin.math.round(it * 10.0) / 10.0 }
     }
 
     private fun getActiveNetworkTransport(): String {

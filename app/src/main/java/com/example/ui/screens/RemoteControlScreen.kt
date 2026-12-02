@@ -16,8 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -38,6 +40,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.TelemetryChartsCard
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.LifelineViewModel
 
@@ -75,6 +78,12 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
     val remoteBannerMessage by viewModel.remoteBannerMessage.collectAsStateWithLifecycle()
     val lastRemoteActivity by viewModel.lastRemoteActivity.collectAsStateWithLifecycle()
     val connectedWebClients by viewModel.connectedWebClients.collectAsStateWithLifecycle()
+    val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
+    val batteryLevelPct by viewModel.batteryLevelPct.collectAsStateWithLifecycle()
+    val isDeviceCharging by viewModel.isDeviceCharging.collectAsStateWithLifecycle()
+    val batteryDischargeRate by viewModel.batteryDischargeRatePctPerHr.collectAsStateWithLifecycle()
+    val downloadSpeed by viewModel.downloadSpeed.collectAsStateWithLifecycle()
+    val uploadSpeed by viewModel.uploadSpeed.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -158,15 +167,9 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
         }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
-    ) {
+    val leftColumnCards: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 1. Web Remote Portal Header & Server Control Card
-        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -482,10 +485,8 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                     }
                 }
             }
-        }
 
         // 1.5. 24/7 Always-On Access & Battery Unrestricted Card
-        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -623,10 +624,8 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                     }
                 }
             }
-        }
 
         // 2. 6-Digit Pairing PIN & 1-Tap Pair Code Card
-        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -729,10 +728,8 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                     }
                 }
             }
-        }
 
         // 3. Live Screen Share (MediaProjection) + Live Camera Feed Card
-        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -1099,9 +1096,21 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                 }
             }
         }
+    }
+
+    val rightColumnCards: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            TelemetryChartsCard(
+                activeDeviceLabel = viewModel.activeDeviceLabel,
+                telemetryHistory = telemetryHistory,
+                batteryLevelPct = batteryLevelPct,
+                isCharging = isDeviceCharging,
+                dischargeRatePctPerHr = batteryDischargeRate,
+                downloadSpeedText = downloadSpeed,
+                uploadSpeedText = uploadSpeed
+            )
 
         // 4. SMS & Call Remote Bridge Permissions Card (Pulse-SMS Style)
-        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -1226,11 +1235,9 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                     }
                 }
             }
-        }
 
         // 5. Remote Siren & Banner Status Card (if active)
         if (isRemoteSirenActive || !remoteBannerMessage.isNullOrBlank()) {
-            item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = CyberError.copy(alpha = 0.14f)),
@@ -1282,11 +1289,9 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                         }
                     }
                 }
-            }
         }
 
         // 6. Usage Guide & Last Activity Card
-        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface),
@@ -1319,6 +1324,49 @@ fun RemoteControlScreen(viewModel: LifelineViewModel) {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 4.dp)
+    ) {
+        if (maxWidth >= 700.dp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 16.dp)
+                ) {
+                    leftColumnCards()
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 16.dp)
+                ) {
+                    rightColumnCards()
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item { leftColumnCards() }
+                item { rightColumnCards() }
             }
         }
     }

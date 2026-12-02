@@ -50,6 +50,7 @@ import com.example.data.entity.EmergencyContactEntity
 import com.example.data.entity.PayloadConfigEntity
 import com.example.data.entity.ServerEntity
 import com.example.data.entity.TunnelLogEntity
+import com.example.ui.components.TelemetryChartsCard
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AiState
 import com.example.ui.viewmodel.ConnectionState
@@ -111,6 +112,10 @@ fun MainDashboard(viewModel: LifelineViewModel) {
 
     val downloadHistory by viewModel.downloadHistory.collectAsStateWithLifecycle()
     val uploadHistory by viewModel.uploadHistory.collectAsStateWithLifecycle()
+    val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
+    val batteryLevelPct by viewModel.batteryLevelPct.collectAsStateWithLifecycle()
+    val isDeviceCharging by viewModel.isDeviceCharging.collectAsStateWithLifecycle()
+    val batteryDischargeRate by viewModel.batteryDischargeRatePctPerHr.collectAsStateWithLifecycle()
     val incomingSmsSignal by viewModel.incomingSmsSignal.collectAsStateWithLifecycle()
     val smsStatusMessage by viewModel.smsStatusMessage.collectAsStateWithLifecycle()
     val isBackgroundServiceRunning by viewModel.isBackgroundServiceRunning.collectAsStateWithLifecycle()
@@ -1409,6 +1414,19 @@ fun MainDashboard(viewModel: LifelineViewModel) {
                             }
                         }
                     }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                TelemetryChartsCard(
+                                    activeDeviceLabel = viewModel.activeDeviceLabel,
+                                    telemetryHistory = telemetryHistory,
+                                    batteryLevelPct = batteryLevelPct,
+                                    isCharging = isDeviceCharging,
+                                    dischargeRatePctPerHr = batteryDischargeRate,
+                                    downloadSpeedText = downloadSpeed,
+                                    uploadSpeedText = uploadSpeed
+                                )
+                            }
 
                             Spacer(modifier = Modifier.height(14.dp))
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {

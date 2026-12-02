@@ -24,6 +24,7 @@ import com.example.service.MeshSosBeacon
 import com.example.service.RemoteControlState
 import com.example.service.RemoteDeviceBridge
 import com.example.service.RemoteTelemetrySnapshot
+import com.example.service.TelemetryTrendPoint
 import com.example.service.SmsTunnelManager
 import com.example.service.IncomingSmsDistressSignal
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,9 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.TrafficStats
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -212,6 +216,18 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
     private val _uploadHistory = MutableStateFlow<List<Float>>(List(30) { 0f })
     val uploadHistory: StateFlow<List<Float>> = _uploadHistory.asStateFlow()
 
+    // 10-Minute Active Device Telemetry History (Battery % + DL/UL KB/s)
+    val telemetryHistory: StateFlow<List<TelemetryTrendPoint>> = RemoteControlState.telemetryHistory
+    val batteryLevelPct: StateFlow<Int> = RemoteControlState.batteryLevelPct
+    val isDeviceCharging: StateFlow<Boolean> = RemoteControlState.isDeviceCharging
+    val batteryDischargeRatePctPerHr: StateFlow<Double?> = RemoteControlState.batteryDischargeRatePctPerHr
+    val activeDeviceLabel: String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+
+    @Volatile
+    private var latestTunnelDownloadKbps: Float = 0f
+    @Volatile
+    private var latestTunnelUploadKbps: Float = 0f
+
 
     // AI Companion Flow
     private val _aiState = MutableStateFlow<AiState>(AiState.Idle)
@@ -266,6 +282,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
 
     private var trafficJob: Job? = null
     private var connectionJob: Job? = null
+    private var telemetrySamplerJob: Job? = null
 
     // Accumulators for simulation
     private var bytesDownloaded: Long = 0
@@ -289,6 +306,7 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         generateKeys()
 
         RemoteControlState.init(application)
+        startTelemetryHistorySampler()
 
         // Sync repository defaults, load default selections, and check Quick Connect on Startup
         viewModelScope.launch {
@@ -687,6 +705,8 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
             _connectionStatusText.value = "Tap to Establish Secure Lifeline"
             _downloadSpeed.value = "0.0 KB/s"
             _uploadSpeed.value = "0.0 KB/s"
+            latestTunnelDownloadKbps = 0f
+            latestTunnelUploadKbps = 0f
             _latency.value = 0
             _packetLoss.value = 0.0
 
@@ -732,9 +752,14 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
                 _totalDownloaded.value = formatBytes(bytesDownloaded)
                 _totalUploaded.value = formatBytes(bytesUploaded)
 
+                val dlKbps = downSpeedBytes / 1024f
+                val ulKbps = upSpeedBytes / 1024f
+                latestTunnelDownloadKbps = dlKbps
+                latestTunnelUploadKbps = ulKbps
+
                 // Update history for charts
-                _downloadHistory.value = (_downloadHistory.value.drop(1) + (downSpeedBytes / 1024f))
-                _uploadHistory.value = (_uploadHistory.value.drop(1) + (upSpeedBytes / 1024f))
+                _downloadHistory.value = (_downloadHistory.value.drop(1) + dlKbps)
+                _uploadHistory.value = (_uploadHistory.value.drop(1) + ulKbps)
 
                 // Simulate Dynamic Latency and Packet Loss
                 val stage = loopCount % 20
@@ -1748,7 +1773,132 @@ class LifelineViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun startTelemetryHistorySampler() {
+        telemetrySamplerJob?.cancel()
+        telemetrySamplerJob = viewModelScope.launch(Dispatchers.Default) {
+            var prevRxBytes = readTotalRxBytesSafe()
+            var prevTxBytes = readTotalTxBytesSafe()
+            var prevTs = System.currentTimeMillis()
+            var observedLastPct = -1
+            var observedLastAt = 0L
+            var observedEmaRate: Double? = null
+
+            while (true) {
+                val now = System.currentTimeMillis()
+                val bm = app.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                val batteryPct = try {
+                    bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: -1
+                } catch (_: Exception) {
+                    -1
+                }
+                val isCharging = try {
+                    bm?.isCharging == true
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (batteryPct in 1..100) {
+                    if (isCharging) {
+                        observedLastPct = -1
+                        observedLastAt = 0L
+                    } else if (observedLastPct < 0) {
+                        observedLastPct = batteryPct
+                        observedLastAt = now
+                    } else if (batteryPct < observedLastPct) {
+                        val elapsedHrs = (now - observedLastAt) / 3_600_000.0
+                        if (elapsedHrs >= (30.0 / 3600.0)) {
+                            val instant = ((observedLastPct - batteryPct) / elapsedHrs).coerceIn(0.5, 65.0)
+                            observedEmaRate = observedEmaRate?.let { (0.4 * instant) + (0.6 * it) } ?: instant
+                            observedLastPct = batteryPct
+                            observedLastAt = now
+                        }
+                    } else if (batteryPct > observedLastPct) {
+                        observedLastPct = batteryPct
+                        observedLastAt = now
+                    }
+                }
+
+                val hwRate = if (batteryPct in 1..100) {
+                    try {
+                        val curUa = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
+                        val chargeUah = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: Int.MIN_VALUE
+                        if (curUa != Int.MIN_VALUE && chargeUah > 0) {
+                            val absCur = kotlin.math.abs(curUa.toLong())
+                            if (absCur in 20_000L..5_000_000L) {
+                                val fullUah = chargeUah.toDouble() / (batteryPct / 100.0)
+                                val rate = (absCur.toDouble() / fullUah) * 100.0
+                                if (rate in 0.5..65.0) rate else null
+                            } else null
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+
+                val combinedRate = when {
+                    observedEmaRate != null && hwRate != null -> (observedEmaRate!! * 0.65) + (hwRate * 0.35)
+                    observedEmaRate != null -> observedEmaRate
+                    else -> hwRate
+                }
+
+                val curRx = readTotalRxBytesSafe()
+                val curTx = readTotalTxBytesSafe()
+                val elapsedSec = ((now - prevTs).coerceAtLeast(1000L)) / 1000.0
+                val osDlKbps = if (curRx >= 0L && prevRxBytes >= 0L && curRx >= prevRxBytes) {
+                    (((curRx - prevRxBytes) / elapsedSec) / 1024.0).toFloat()
+                } else 0f
+                val osUlKbps = if (curTx >= 0L && prevTxBytes >= 0L && curTx >= prevTxBytes) {
+                    (((curTx - prevTxBytes) / elapsedSec) / 1024.0).toFloat()
+                } else 0f
+                prevRxBytes = curRx
+                prevTxBytes = curTx
+                prevTs = now
+
+                val effectiveDlKbps = if (_connectionState.value == ConnectionState.CONNECTED) {
+                    maxOf(latestTunnelDownloadKbps, osDlKbps)
+                } else {
+                    osDlKbps
+                }
+                val effectiveUlKbps = if (_connectionState.value == ConnectionState.CONNECTED) {
+                    maxOf(latestTunnelUploadKbps, osUlKbps)
+                } else {
+                    osUlKbps
+                }
+
+                RemoteControlState.recordTelemetrySample(
+                    batteryPct = batteryPct,
+                    isCharging = isCharging,
+                    dischargeRatePctPerHr = combinedRate,
+                    downloadKbps = effectiveDlKbps,
+                    uploadKbps = effectiveUlKbps,
+                    timestampMs = now
+                )
+
+                delay(5_000L)
+            }
+        }
+    }
+
+    private fun readTotalRxBytesSafe(): Long {
+        return try {
+            val v = TrafficStats.getTotalRxBytes()
+            if (v == TrafficStats.UNSUPPORTED.toLong()) -1L else v
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    private fun readTotalTxBytesSafe(): Long {
+        return try {
+            val v = TrafficStats.getTotalTxBytes()
+            if (v == TrafficStats.UNSUPPORTED.toLong()) -1L else v
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
     override fun onCleared() {
+        telemetrySamplerJob?.cancel()
         trafficJob?.cancel()
         connectionJob?.cancel()
         stopLocationTracking()

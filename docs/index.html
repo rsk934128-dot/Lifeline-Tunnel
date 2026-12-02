@@ -765,6 +765,10 @@
               <div class="metric-val" id="mBattery">--</div>
             </div>
             <div class="metric-box">
+              <div class="metric-label">Estimated Runtime</div>
+              <div class="metric-val" id="mRuntime">--</div>
+            </div>
+            <div class="metric-box">
               <div class="metric-label">Mobile Network</div>
               <div class="metric-val" id="mNetwork">--</div>
             </div>
@@ -785,6 +789,29 @@
             </div>
             <div id="readinessGrid" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
             <p id="readinessHint" style="margin-top:6px;font-size:0.74rem;color:var(--muted);">ডিভাইস কানেক্ট হলে ক্যামেরা, মাইক, SMS, কল ও VPN-এর লাইভ পারমিশন স্ট্যাটাস এখানে দেখাবে।</p>
+          </div>
+        </div>
+
+        <div class="card" id="telemetryChartsCard">
+          <div class="card-header">
+            <span class="card-title">📈 TELEMETRY CHARTS (LAST 10 MIN)</span>
+            <span class="badge badge-ok" id="telemetryChartsBadge">0 PTS</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-family:var(--mono);font-size:0.72rem;">
+                <span style="color:var(--muted);font-weight:700;">🔋 BATTERY LEVEL (%)</span>
+                <span id="chartBatLabel" style="color:var(--primary);font-weight:800;">--</span>
+              </div>
+              <svg id="batteryChartSvg" viewBox="0 0 300 96" style="width:100%;height:96px;display:block;"></svg>
+            </div>
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-family:var(--mono);font-size:0.72rem;">
+                <span style="color:var(--muted);font-weight:700;">📶 THROUGHPUT (DL/UL)</span>
+                <span id="chartNetLabel" style="color:var(--secondary);font-weight:800;">↓0 ↑0</span>
+              </div>
+              <svg id="throughputChartSvg" viewBox="0 0 300 96" style="width:100%;height:96px;display:block;"></svg>
+            </div>
           </div>
         </div>
 
@@ -1786,6 +1813,8 @@
         renderStatus(next.status, next);
       } else {
         clearVisualPreview();
+        const rtEl = document.getElementById("mRuntime");
+        if (rtEl) { rtEl.textContent = "--"; rtEl.style.color = "var(--muted)"; rtEl.title = ""; }
       }
       recordAdminAudit("REMOVE_DEVICE", targetDev ? (targetDev.label || targetDev.target) : id, "Removed from fleet");
       showToast("ডিভাইস তালিকা থেকে সরানো হয়েছে।");
@@ -1890,6 +1919,8 @@
         activeDeviceId = devices.length > 0 ? devices[0].id : null;
         renderFleet();
         clearVisualPreview();
+        const rtEl = document.getElementById("mRuntime");
+        if (rtEl && !getActiveDevice()?.status) { rtEl.textContent = "--"; rtEl.style.color = "var(--muted)"; rtEl.title = ""; }
         return showToast("Demo Fleet বন্ধ করা হয়েছে।");
       }
 
@@ -1930,7 +1961,8 @@
         is24x7AlwaysOn: true,
         batteryUnrestricted: true,
         batteryLevel: 86,
-        isCharging: true,
+        isCharging: !meshSos,
+        batteryDischargeRatePctPerHr: meshSos ? 7.4 : 6.2,
         networkTransport: "4G/5G DATA",
         vpnActive,
         vpnServer: "SG-BCP-NODE-1",
@@ -2754,6 +2786,170 @@
       box._t = setTimeout(() => { box.className = "toast"; }, 5500);
     }
 
+    function parseSpeedToKbps(str) {
+      if (!str || typeof str !== "string") return 0;
+      const m = str.trim().match(/([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB)\/s/i);
+      if (!m) return 0;
+      const val = parseFloat(m[1]) || 0;
+      const unit = m[2].toUpperCase();
+      if (unit === "B") return val / 1024;
+      if (unit === "MB") return val * 1024;
+      if (unit === "GB") return val * 1024 * 1024;
+      return val;
+    }
+
+    function buildSvgPolylinePoints(values, width, height, minY, maxY) {
+      if (!values.length) return "";
+      const pts = values.length === 1 ? [values[0], values[0]] : values;
+      const spanY = Math.max(1e-3, maxY - minY);
+      const padTop = 8, padBottom = 14, usableH = Math.max(10, height - padTop - padBottom);
+      return pts.map((v, idx) => {
+        const x = pts.length === 1 ? 0 : (idx / (pts.length - 1)) * width;
+        const clamped = Math.min(maxY, Math.max(minY, v));
+        const y = padTop + usableH - ((clamped - minY) / spanY) * usableH;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+    }
+
+    function recordAndRenderTelemetryCharts(d, dev) {
+      const now = Date.now();
+      const bat = (typeof d.batteryLevel === "number" && d.batteryLevel >= 0 && d.batteryLevel <= 100) ? d.batteryLevel : null;
+      const dlKbps = parseSpeedToKbps(d.downloadSpeed);
+      const ulKbps = parseSpeedToKbps(d.uploadSpeed);
+
+      if (dev) {
+        if (!Array.isArray(dev._telemetryHistory)) dev._telemetryHistory = [];
+        const cutoff = now - 600000;
+        dev._telemetryHistory = dev._telemetryHistory.filter(p => p.ts >= cutoff);
+        const last = dev._telemetryHistory[dev._telemetryHistory.length - 1];
+        const sampleBat = bat != null ? bat : (last ? last.bat : 0);
+        if (!last || (now - last.ts) >= 2000) {
+          dev._telemetryHistory.push({ ts: now, bat: sampleBat, dl: dlKbps, ul: ulKbps });
+        } else {
+          dev._telemetryHistory[dev._telemetryHistory.length - 1] = { ts: now, bat: sampleBat, dl: dlKbps, ul: ulKbps };
+        }
+      }
+
+      const hist = (dev && Array.isArray(dev._telemetryHistory)) ? dev._telemetryHistory : [{ ts: now, bat: bat ?? 0, dl: dlKbps, ul: ulKbps }];
+      const badge = document.getElementById("telemetryChartsBadge");
+      if (badge) badge.textContent = `${hist.length} PTS • 10M`;
+
+      const batLabel = document.getElementById("chartBatLabel");
+      if (batLabel) batLabel.textContent = bat != null ? `${bat}%${d.isCharging ? "⚡" : ""}` : "--";
+
+      const netLabel = document.getElementById("chartNetLabel");
+      if (netLabel) netLabel.textContent = `↓${dlKbps.toFixed(1)}K ↑${ulKbps.toFixed(1)}K`;
+
+      const batSvg = document.getElementById("batteryChartSvg");
+      if (batSvg) {
+        const pts = buildSvgPolylinePoints(hist.map(p => p.bat), 300, 96, 0, 100);
+        batSvg.innerHTML = `<line x1="0" y1="82" x2="300" y2="82" stroke="#21262d" stroke-width="1"/><line x1="0" y1="45" x2="300" y2="45" stroke="#21262d" stroke-dasharray="3,3" stroke-width="1"/><polyline fill="none" stroke="#00e676" stroke-width="2.2" points="${pts}"/><text x="2" y="11" fill="#8b949e" font-size="9" font-family="monospace">100%</text><text x="2" y="93" fill="#8b949e" font-size="9" font-family="monospace">0%</text><text x="276" y="93" fill="#8b949e" font-size="9" font-family="monospace">Now</text>`;
+      }
+
+      const netSvg = document.getElementById("throughputChartSvg");
+      if (netSvg) {
+        const maxVal = Math.max(10, ...hist.map(p => Math.max(p.dl, p.ul)));
+        const dlPts = buildSvgPolylinePoints(hist.map(p => p.dl), 300, 96, 0, maxVal);
+        const ulPts = buildSvgPolylinePoints(hist.map(p => p.ul), 300, 96, 0, maxVal);
+        netSvg.innerHTML = `<line x1="0" y1="82" x2="300" y2="82" stroke="#21262d" stroke-width="1"/><line x1="0" y1="45" x2="300" y2="45" stroke="#21262d" stroke-dasharray="3,3" stroke-width="1"/><polyline fill="none" stroke="#00e676" stroke-width="2" points="${dlPts}"/><polyline fill="none" stroke="#00b0ff" stroke-width="2" points="${ulPts}"/><text x="2" y="11" fill="#8b949e" font-size="9" font-family="monospace">${Math.round(maxVal)}K</text><text x="2" y="93" fill="#00e676" font-size="9" font-family="monospace">●DL</text><text x="30" y="93" fill="#00b0ff" font-size="9" font-family="monospace">●UL</text><text x="276" y="93" fill="#8b949e" font-size="9" font-family="monospace">Now</text>`;
+      }
+    }
+
+    function formatRuntimeDuration(hours) {
+      if (!isFinite(hours) || hours <= 0) return "0m";
+      const totalMins = Math.round(hours * 60);
+      if (totalMins < 1) return "<1m";
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    }
+
+    function renderEstimatedRuntime(d, dev) {
+      const rtEl = document.getElementById("mRuntime");
+      if (!rtEl) return;
+      const level = (typeof d.batteryLevel === "number" && d.batteryLevel >= 0 && d.batteryLevel <= 100)
+        ? d.batteryLevel
+        : null;
+      if (level === null) {
+        rtEl.textContent = "--";
+        rtEl.style.color = "var(--muted)";
+        rtEl.title = "Battery telemetry unavailable";
+        return;
+      }
+
+      const now = Date.now();
+      let tracker = dev ? dev._batteryTracker : null;
+      if (dev && !tracker) {
+        tracker = { lastLevel: null, lastTs: 0, avgRate: null };
+        dev._batteryTracker = tracker;
+      }
+
+      if (tracker) {
+        if (d.isCharging) {
+          tracker.lastLevel = null;
+          tracker.lastTs = 0;
+        } else {
+          if (tracker.lastLevel === null) {
+            tracker.lastLevel = level;
+            tracker.lastTs = now;
+          } else if (level < tracker.lastLevel) {
+            const elapsedHrs = (now - tracker.lastTs) / 3600000;
+            if (elapsedHrs >= (30 / 3600)) {
+              const instant = Math.min(65, Math.max(0.5, (tracker.lastLevel - level) / elapsedHrs));
+              tracker.avgRate = tracker.avgRate != null
+                ? (0.4 * instant) + (0.6 * tracker.avgRate)
+                : instant;
+              tracker.lastLevel = level;
+              tracker.lastTs = now;
+            }
+          } else if (level > tracker.lastLevel) {
+            tracker.lastLevel = level;
+            tracker.lastTs = now;
+          }
+        }
+      }
+
+      const reportedRate = (typeof d.batteryDischargeRatePctPerHr === "number" && d.batteryDischargeRatePctPerHr > 0)
+        ? d.batteryDischargeRatePctPerHr
+        : null;
+
+      let rate = null;
+      let sourceLabel = "estimated";
+      if (tracker && tracker.avgRate != null && reportedRate != null) {
+        rate = (tracker.avgRate * 0.6) + (reportedRate * 0.4);
+        sourceLabel = "live measured";
+      } else if (tracker && tracker.avgRate != null) {
+        rate = tracker.avgRate;
+        sourceLabel = "observed";
+      } else if (reportedRate != null) {
+        rate = reportedRate;
+        sourceLabel = "device telemetry";
+      } else {
+        // Active workload baseline average discharge rate (%/hr) until first 1% drop is observed
+        rate = 4.2
+          + (d.cameraStreaming ? 4.5 : 0)
+          + (d.screenSharingActive ? 2.8 : 0)
+          + (d.micStreaming ? 1.2 : 0)
+          + (d.meshAdvertising ? 0.8 : 0)
+          + (d.vpnActive ? 0.7 : 0);
+        sourceLabel = "active workload avg";
+      }
+
+      const hours = level / rate;
+      const durText = formatRuntimeDuration(hours);
+      const rateText = `${rate.toFixed(1)}%/h`;
+
+      if (d.isCharging) {
+        rtEl.textContent = `⚡ ~${durText} (${rateText})`;
+        rtEl.style.color = "var(--secondary)";
+        rtEl.title = `Charging now • Estimated battery runtime when unplugged at ${level}% (${rateText}, ${sourceLabel})`;
+      } else {
+        rtEl.textContent = `⏱️ ${durText} (${rateText})`;
+        rtEl.style.color = hours < 1.5 ? "var(--danger)" : (hours < 4.0 ? "var(--warning)" : "var(--primary)");
+        rtEl.title = `${level}% remaining ÷ ${rateText} avg discharge (${sourceLabel})`;
+      }
+    }
+
     function renderStatus(d, dev) {
       const titleName = dev ? (dev.label || d.deviceName || d.nodeId) : (d.deviceName || "DEVICE");
       document.getElementById("activeDeviceTitle").textContent = `📊 ${titleName}`;
@@ -2773,6 +2969,9 @@
       const guardLabel = d.is24x7AlwaysOn ? (d.batteryUnrestricted ? "24/7 READY" : "24/7 ON") : "MANUAL";
       batEl.textContent = `🔋 ${batPct} • ${guardLabel}`;
       batEl.style.color = d.is24x7AlwaysOn ? "var(--primary)" : "var(--warning)";
+
+      renderEstimatedRuntime(d, dev);
+      recordAndRenderTelemetryCharts(d, dev);
 
       const netEl = document.getElementById("mNetwork");
       netEl.textContent = d.networkTransport || "ONLINE";

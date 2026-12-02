@@ -37,6 +37,13 @@ data class RemoteTelemetrySnapshot(
     val recentLogs: List<String> = emptyList()
 )
 
+data class TelemetryTrendPoint(
+    val timestampMs: Long,
+    val batteryPct: Float,
+    val downloadKbps: Float,
+    val uploadKbps: Float
+)
+
 data class DeviceSmsEntry(
     val id: Long,
     val address: String,
@@ -195,6 +202,20 @@ object RemoteControlState {
     val activeCloudFeedMode = AtomicReference("screen")
     val lastCloudViewerPingAt = AtomicLong(0L)
     val isUiCameraOwnerActive = AtomicBoolean(false)
+
+    private const val TELEMETRY_WINDOW_MS = 600_000L // 10 minutes
+    private val telemetryHistoryLock = Any()
+    private val _telemetryHistory = MutableStateFlow<List<TelemetryTrendPoint>>(emptyList())
+    val telemetryHistory = _telemetryHistory.asStateFlow()
+
+    private val _batteryLevelPct = MutableStateFlow(-1)
+    val batteryLevelPct = _batteryLevelPct.asStateFlow()
+
+    private val _isDeviceCharging = MutableStateFlow(false)
+    val isDeviceCharging = _isDeviceCharging.asStateFlow()
+
+    private val _batteryDischargeRatePctPerHr = MutableStateFlow<Double?>(null)
+    val batteryDischargeRatePctPerHr = _batteryDischargeRatePctPerHr.asStateFlow()
 
     private val audioSeqCounter = AtomicLong(0L)
     private val audioRingLock = Any()
@@ -523,6 +544,53 @@ object RemoteControlState {
 
     fun emitCommand(event: RemoteCommandEvent) {
         _commandEvents.tryEmit(event)
+    }
+
+    fun recordTelemetrySample(
+        batteryPct: Int,
+        isCharging: Boolean,
+        dischargeRatePctPerHr: Double?,
+        downloadKbps: Float,
+        uploadKbps: Float,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        if (batteryPct in 0..100) {
+            _batteryLevelPct.value = batteryPct
+        }
+        _isDeviceCharging.value = isCharging
+        if (dischargeRatePctPerHr != null && dischargeRatePctPerHr > 0.0) {
+            _batteryDischargeRatePctPerHr.value = dischargeRatePctPerHr
+        }
+
+        val safeBattery = if (batteryPct in 0..100) {
+            batteryPct.toFloat()
+        } else {
+            _telemetryHistory.value.lastOrNull()?.batteryPct ?: 0f
+        }
+        val safeDl = downloadKbps.coerceAtLeast(0f)
+        val safeUl = uploadKbps.coerceAtLeast(0f)
+
+        synchronized(telemetryHistoryLock) {
+            val cutoff = timestampMs - TELEMETRY_WINDOW_MS
+            val existing = _telemetryHistory.value.filter { it.timestampMs >= cutoff }
+            val last = existing.lastOrNull()
+            val updated = if (last != null && (timestampMs - last.timestampMs) < 2_000L) {
+                existing.dropLast(1) + TelemetryTrendPoint(
+                    timestampMs = timestampMs,
+                    batteryPct = safeBattery,
+                    downloadKbps = safeDl,
+                    uploadKbps = safeUl
+                )
+            } else {
+                (existing + TelemetryTrendPoint(
+                    timestampMs = timestampMs,
+                    batteryPct = safeBattery,
+                    downloadKbps = safeDl,
+                    uploadKbps = safeUl
+                )).takeLast(180)
+            }
+            _telemetryHistory.value = updated
+        }
     }
 
     fun refreshLocalIpUrl(port: Int = DEFAULT_PORT): String {
